@@ -1,0 +1,13 @@
+{
+  "name": "skimo-pwa",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Skimo training app: the rules-based uphill hybrid engine as an offline PWA.",
+  "scripts": {
+    "test": "node --test 'test/**/*.test.js'",
+    "rules": "node tools/sync-rules.mjs",
+    "serve": "python3 -m http.server 8000"
+  },
+  "license": "UNLICENSED"
+}

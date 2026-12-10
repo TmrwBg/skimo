@@ -1,0 +1,562 @@
+// Skimo Training PWA: UI layer over the rules-based engine (engine/) and app logic (lib/).
+import { rule, allRules, FOCUS } from './engine/index.js';
+import { DAY_NAMES } from './engine/util.js';
+import {
+  emptyState, planFor, startCycle, rebuildCycle, weekView, toggleShift, currentPos, sessionLog, dayInfo,
+  finishCycle, restartFromWeek, reapplyShifts, isLogged, TAGS, STATE_VERSION,
+} from './lib/model.js';
+import { parseDecimal, fmtDecimal, verticalFrom } from './lib/num.js';
+import { todayISO, addDays, shortDate, nextMonday, mondayOf, weekdayOf, cyclePos } from './lib/dates.js';
+import { TAPS, proposeMaxes, applyMaxes } from './lib/e1rm.js';
+import { isV2Backup, importV2 } from './lib/import-v2.js';
+import * as store from './lib/store.js';
+
+export const APP_VERSION = '1.0.0';
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const dec = x => fmtDecimal(x, { sep: S.settings?.decimalSep || ',' });
+
+let S = emptyState();
+const ui = { tab: 'week', week: 1, day: 0, openMissed: {} };
+const today = () => todayISO();
+
+// ---------- boot ----------
+async function boot() {
+  const saved = await store.load();
+  if (saved && saved.v === STATE_VERSION) S = { ...emptyState(), ...saved };
+  const pos = currentPos(S);
+  if (pos) { ui.week = pos.week; ui.day = pos.day; }
+  if (S.cycle) reapplyShifts(S); // new day: newly past days freeze
+  render();
+  store.persist();
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(e => console.warn('SW registration failed', e));
+  }
+}
+const commit = (rerender = true) => { store.save(S); if (rerender) render(); };
+
+// ---------- rendering ----------
+function render() {
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab));
+  const app = $('#app');
+  const y = window.scrollY;
+  app.innerHTML = ui.tab === 'week' ? renderWeek() : ui.tab === 'history' ? renderHistory() : ui.tab === 'setup' ? renderSetup() : renderRules();
+  window.scrollTo(0, y);
+}
+
+const chips = ids => (ids && ids.length ? `<div class="chips">${[...new Set(ids)].map(id => `<button class="rc" data-rule="${esc(id)}">${esc(id)}</button>`).join('')}</div>` : '');
+const noteLine = n => `<div class="note">${esc(n.message || n)}${chips(n.rules)}</div>`;
+
+function renderWeek() {
+  if (!S.cycle) return renderWelcome();
+  const plan = planFor(S);
+  const v = weekView(S, ui.week);
+  const pos = currentPos(S);
+  const maxMin = Math.max(...plan.weeks.map(w => w.endurance.totalMin));
+  const bars = plan.weeks.map((w, i) => {
+    const hasMe = w.days.some(d => d.sessions.some(s => s.kind === 'me'));
+    const cls = ['pk', w.type === 'recovery' ? 'rec' : '', i + 1 === ui.week ? 'on' : '', pos && i + 1 < pos.week ? 'past' : '', hasMe ? 'me' : ''].join(' ');
+    return `<button class="${cls}" style="height:${Math.max(8, Math.round(w.endurance.totalMin / maxMin * 100))}%" data-week="${i + 1}" aria-label="Week ${i + 1}"><b>${i + 1}</b></button>`;
+  }).join('');
+  const dayTabs = v.days.map(d => {
+    const info = S.days[d.date];
+    const logged = Object.values(S.logs[d.date]?.sessions || {}).some(isLogged);
+    const cls = ['day', d.day === ui.day ? 'sel' : '', d.training ? '' : 'rest', d.date === today() ? 'today' : ''].join(' ');
+    return `<button class="${cls}" data-day="${d.day}">${S.shifts[d.date] ? '<span class="shiftmark">24h</span>' : ''}${info?.tags?.length || info?.note ? '<span class="tagdot"></span>' : ''}<div class="d">${d.name}</div><div class="t">${shortDate(d.date)}</div><div class="dot ${logged ? '' : 'no'}"></div></button>`;
+  }).join('');
+  const end = v.endurance;
+  const hdr = `<header class="hdr"><div class="htop"><div class="wk">Week ${ui.week}<span>${v.type}</span></div>
+    <div class="blk">${navigator.onLine ? '' : '<span class="offpill">Offline</span> '}Cycle ${S.cycle.n} · ${shortDate(v.start)}–${shortDate(addDays(v.start, 6))}<br>${end.totalMin} min endurance</div></div>
+    <div class="elev">${bars}</div><div class="days">${dayTabs}</div></header>`;
+
+  const parts = [hdr];
+  if (pos?.before) parts.push(`<div class="banner info">This cycle starts on ${shortDate(S.cycle.start)}.</div>`);
+  if (pos?.after) parts.push(`<div class="banner info">This cycle has ended. Finish it under Setup to plan the next one.</div>`);
+  // Recalibration prompt: week 5 (engine HA-T2 note) and the last week.
+  if (v.strength.recalibrate || ui.week === 8) {
+    const msg = v.strength.recalibrate ? v.strength.recalibrate.message : 'Cycle end: recalibrate maxes before the next cycle.';
+    parts.push(`<div class="card hl"><div class="note"><b>${esc(msg)}</b>${chips(v.strength.recalibrate?.rules || ['HA-T2', 'J13'])}</div><button class="btn pri small" data-act="recal">Review new maxes</button></div>`);
+  }
+  parts.push(`<div class="card"><details ${v.notes.length && ui.week === pos?.week ? '' : ''}><summary>Week ${ui.week} notes · long ${end.longMin} min · ${end.changePct >= 0 ? '+' : ''}${end.changePct}% volume</summary>
+    ${noteLine({ message: `Endurance ${end.totalMin} min this week, long session ${end.longMin} min, Z3 share ${end.z3Pct}%.`, rules: end.rules })}
+    ${v.notes.map(noteLine).join('')}${plan.notes.map(noteLine).join('')}</details></div>`);
+
+  const d = v.days[ui.day];
+  const st = v.statuses[ui.day];
+  const shiftTxt = { shift: '24h shift starts today: morning lift only, stop at the prescribed RPE.', after: 'Day after a 24h shift: nothing prescribed but an optional recovery walk.', before: 'Shift tomorrow: no ME, intervals or long session today.' }[st];
+  if (shiftTxt) parts.push(`<div class="banner">${shiftTxt}${chips([{ shift: 'J8', after: 'J9', before: 'J10' }[st]])}</div>`);
+  if (!d.sessions.length) parts.push(`<div class="card"><div class="muted">${d.training ? 'Nothing planned today.' : 'Rest day.'}</div></div>`);
+  for (const s of d.sessions) parts.push(renderSession(s, d, v));
+  parts.push(`<div class="pad row"><button class="btn ${S.shifts[d.date] ? 'warnb' : ''} wide" data-act="shift" data-date="${d.date}">${S.shifts[d.date] ? 'Unmark 24h shift' : 'Mark 24h shift starting this day'}</button></div>`);
+  parts.push(renderDayNotes(d.date));
+  return parts.join('');
+}
+
+function renderWelcome() {
+  return `<header class="hdr"><div class="htop"><div class="wk">Skimo</div><div class="blk">v${APP_VERSION}</div></div></header>
+  <div class="card"><h2>Welcome</h2><p class="note">Your training engine, on your phone. Every number cites the rule behind it (tap the blue ids).</p>
+  <p class="note"><b>1.</b> Import your old app's backup, or fill in Setup.<br><b>2.</b> Check focuses, days and maxes in Setup.<br><b>3.</b> Start the cycle.</p>
+  <div class="row"><button class="btn pri" data-act="import-file">Import backup file</button><button class="btn" data-act="paste">Paste backup</button><button class="btn" data-tab="setup">Setup</button></div>
+  <div class="row"><label class="small muted" style="flex:1">First Monday<input type="date" id="startDate" value="${nextMonday(today())}"></label><button class="btn ok" data-act="start">Start cycle</button></div></div>`;
+}
+
+const zoneText = (zone, z) => {
+  if (!z) return zone;
+  const r = { 'Z1': z.z1, 'Z2': z.z2, 'Z3': z.z3, 'Z4': z.z4 };
+  if (zone === 'Recovery-Z1') return `${zone} · under ${z.z1.hi} bpm`;
+  if (zone === 'Z1-Z2' || zone === 'Z2') return `${zone} · up to ${z.z2.hi} bpm (AeT)`;
+  if (zone === 'Z1') return `${zone} · ${z.z1.lo}–${z.z1.hi} bpm`;
+  if (r[zone]) return `${zone} · ${r[zone].lo}–${r[zone].hi ?? ''} bpm`;
+  if (zone === 'Recovery') return `Recovery · under ${z.recovery.hi} bpm`;
+  return zone;
+};
+
+function renderSession(s, d, v) {
+  const log = S.logs[d.date]?.sessions?.[s.id] || {};
+  const done = isLogged(log) && (log.done || s.kind === 'strength');
+  const cls = ['card', s.optional ? 'opt' : '', done ? 'done' : ''].join(' ');
+  const head = `<div class="slot">${esc(s.slot || '')}${s.optional ? ' · optional' : ''}</div>`;
+  if (s.kind === 'strength') return `<div class="${cls}">${head}${renderStrength(s, d, log, v)}</div>`;
+  if (s.kind === 'me') return `<div class="${cls}">${head}${renderMe(s, d, log)}</div>`;
+  return `<div class="${cls}">${head}${renderEndurance(s, d, log)}</div>`;
+}
+
+function renderStrength(s, d, log, v) {
+  const deload = v.type === 'recovery';
+  const lifts = s.lifts.map(l => {
+    const ll = log.lifts?.[l.lift] || {};
+    const sets = ll.sets || [];
+    const assisted = l.assistKg != null;
+    const shown = assisted ? (ll.assistKg ?? l.assistKg) : (ll.loadKg ?? l.loadKg);
+    const k = `${d.date}|${s.id}|${l.lift}`;
+    const pips = Array.from({ length: l.sets }, (_, i) => `<button class="pip ${sets[i] ? 'on' : ''}" data-set="${i}" data-k="${k}">${l.reps}</button>`).join('');
+    const anySet = sets.some(Boolean);
+    let taps = '';
+    if (anySet && !deload) {
+      taps = `<div class="taps">${Object.entries(TAPS).map(([t, x]) => `<button class="tapb ${ll.tap === t ? 'on' : ''} ${t === 'missed' && ll.tap === t ? 'bad' : ''}" data-tap="${t}" data-k="${k}"><b>${x.label}</b>${x.sub}</button>`).join('')}</div>`;
+      if (ll.tap === 'missed' || ui.openMissed[k]) taps += `<div class="small muted">Reps on the last set:</div><div class="repsrow">${Array.from({ length: l.reps }, (_, r) => `<button class="${ll.repsGot === r ? 'on' : ''}" data-reps="${r}" data-k="${k}">${r}</button>`).join('')}</div>`;
+    } else if (anySet && deload) taps = '<div class="small muted">Recovery week: no rating, maxes never move on a deload.</div>';
+    return `<div class="lift"><div class="lh"><div class="ln">${esc(l.name)}<small>${l.sets} × ${l.reps}${l.rpe ? ` · RPE ${dec(l.rpe)}` : ''}${l.pctE1RM ? ` · ${dec(l.pctE1RM)}% e1RM` : ''}</small></div>
+      <div class="ld"><input type="text" inputmode="decimal" autocomplete="off" data-load="${k}" data-assist="${assisted ? 1 : ''}" value="${shown != null ? dec(shown) : ''}" placeholder="${l.loadKg == null && !assisted ? 'find load' : ''}" aria-label="${assisted ? 'Assistance kg' : 'Load kg'}"><u>${assisted ? 'kg assistance' : 'kg'}${(assisted ? ll.assistKg : ll.loadKg) != null ? ' · adjusted' : ''}</u></div></div>
+      <div class="pips">${pips}</div>${taps}${chips(l.rules)}</div>`;
+  }).join('');
+  const acc = (s.accessories || []).map((a, ai) => {
+    const k = `${d.date}|${s.id}|acc${ai}`;
+    const sets = log.lifts?.[`acc${ai}`]?.sets || [];
+    return `<div class="acc"><div>${esc(a.name)} <span class="muted small">${a.sets}×${a.reps} RIR ${dec(a.rir)}</span>${chips(a.rules)}</div><div class="pips">${Array.from({ length: a.sets }, (_, i) => `<button class="pip ${sets[i] ? 'on' : ''}" data-set="${i}" data-k="${k}">${i + 1}</button>`).join('')}</div></div>`;
+  }).join('');
+  const tc = s.timeCheck?.notes?.length ? s.timeCheck.notes.map(n => `<div class="note">${esc(n)}</div>`).join('') + chips(s.timeCheck.rules) : '';
+  return `<div class="sh"><h2>${esc(s.title)}</h2><span class="mins">about ${s.minutes} min</span></div>
+    <div class="sub">Warm up to a single at working weight or 90% (R22). Loads come from your estimated maxes.</div>${chips(s.rules)}
+    ${lifts}${acc}${tc}`;
+}
+
+function renderMe(s, d, log) {
+  const k = `${d.date}|${s.id}`;
+  const sets = log.sets || [];
+  return `<div class="sh"><h2>${esc(s.title)}</h2><span class="mins">${s.minutes} min</span></div>
+    <div class="sub">${s.sets} rounds · rest ${s.restSec} s · ${s.addedLoadKg ? `+${dec(s.addedLoadKg)} kg` : 'bodyweight'}</div>
+    <ul class="note">${s.exercises.map(e => `<li>${esc(e)}</li>`).join('')}</ul>
+    <div class="pips">${Array.from({ length: s.sets }, (_, i) => `<button class="pip ${sets[i] ? 'on' : ''}" data-set="${i}" data-k="${k}">${i + 1}</button>`).join('')}</div>
+    <div class="flds"><div class="fld"><label>Added load kg</label><input type="text" inputmode="decimal" autocomplete="off" data-f="addedKg" data-k="${k}" value="${dec(log.addedKg ?? null)}" placeholder="${dec(s.addedLoadKg)}"></div>
+    <div class="fld"><label>Avg HR</label><input type="text" inputmode="numeric" data-f="hr" data-k="${k}" value="${log.hr ?? ''}"></div></div>
+    <div class="row"><button class="btn ${log.done ? 'ok' : ''}" data-act="done" data-k="${k}">${log.done ? 'Done ✓' : 'Mark done'}</button></div>${chips(s.rules)}`;
+}
+
+function renderEndurance(s, d, log) {
+  const k = `${d.date}|${s.id}`;
+  const z = planFor(S).zones;
+  const auto = verticalFrom(log.dist, log.inc);
+  const bike = log.mode === 'bike';
+  return `<div class="sh"><h2>${esc(s.title)}</h2><span class="mins">${s.minutes} min</span></div>
+    <div class="sub">${esc(zoneText(s.zone, z))}${s.addOn ? ` · + ${esc(s.addOn.title)}` : ''}</div>
+    ${s.fallback ? `<details><summary>Legs too tired for running?</summary><div class="note">${esc(s.fallback.message)}</div>${chips(s.fallback.rules)}</details>` : ''}
+    <div class="flds three">
+      <div class="fld"><label>Minutes</label><input type="text" inputmode="numeric" data-f="min" data-k="${k}" value="${log.min ?? ''}" placeholder="${s.minutes}"></div>
+      <div class="fld"><label>Distance km</label><input type="text" inputmode="decimal" autocomplete="off" data-f="dist" data-k="${k}" value="${dec(log.dist ?? null)}" placeholder="—"></div>
+      <div class="fld"><label>Incline %</label><input type="text" inputmode="decimal" autocomplete="off" data-f="inc" data-k="${k}" value="${dec(log.inc ?? null)}" placeholder="—"></div>
+      <div class="fld"><label>Vertical m</label><input type="text" inputmode="decimal" autocomplete="off" data-f="vert" data-k="${k}" value="${log.vert ?? ''}" placeholder="${auto ?? '—'}"></div>
+      <div class="fld"><label>Avg HR</label><input type="text" inputmode="numeric" data-f="hr" data-k="${k}" value="${log.hr ?? ''}"></div>
+      <div class="fld"><label>Mode</label><button class="btn small wide" data-act="mode" data-k="${k}">${bike ? 'Bike' : 'On foot'}</button></div>
+    </div>
+    <div class="row"><button class="btn ${log.done ? 'ok' : ''}" data-act="done" data-k="${k}">${log.done ? 'Done ✓' : 'Mark done'}</button>${log.min == null && !log.done ? '' : ''}</div>${chips(s.rules)}`;
+}
+
+function renderDayNotes(date) {
+  const info = S.days[date] || { tags: [] };
+  return `<div class="card"><h3 style="margin-top:0">How was the day?</h3>
+    <div>${TAGS.map(t => `<button class="tg ${info.tags?.includes(t) ? 'on' : ''}" data-tag="${esc(t)}" data-date="${date}">${esc(t)}</button>`).join('')}</div>
+    <div class="flds"><div class="fld"><label>Morning resting HR</label><input type="text" inputmode="numeric" data-day="${date}" data-df="morningHr" value="${info.morningHr ?? ''}"></div><div></div></div>
+    <div class="fld" style="margin-top:8px"><label>Note</label><textarea rows="2" data-day="${date}" data-df="note">${esc(info.note || '')}</textarea></div>
+    <div class="small muted" style="margin-top:6px">Markings are for your review only; they never change the plan.${chips(['J12'])}</div></div>`;
+}
+
+// ---------- History ----------
+function renderHistory() {
+  const rows = [];
+  const dates = Object.keys(S.logs).filter(dt => Object.values(S.logs[dt].sessions || {}).some(isLogged)).sort().reverse();
+  for (const dt of dates) {
+    for (const [id, l] of Object.entries(S.logs[dt].sessions)) {
+      if (!isLogged(l)) continue;
+      let what = id;
+      if (l.lifts) what = Object.entries(l.lifts).filter(([k]) => !k.startsWith('acc')).map(([k, x]) => `${k} ${x.assistKg != null ? `-${dec(x.assistKg)}` : dec(x.loadKg ?? x.presc?.loadKg)} kg${x.tap ? ` (${TAPS[x.tap].label.toLowerCase()})` : ''}`).join(', ');
+      else what = [l.min != null ? `${l.min} min` : (l.done ? 'done' : ''), l.dist != null ? `${dec(l.dist)} km` : '', l.inc != null ? `${dec(l.inc)}%` : '', (l.vert ?? verticalFrom(l.dist, l.inc)) != null ? `${l.vert ?? verticalFrom(l.dist, l.inc)} m↑` : '', l.hr ? `${l.hr} bpm` : '', l.mode === 'bike' ? 'bike' : ''].filter(Boolean).join(' · ');
+      rows.push(`<tr><td>${shortDate(dt)}</td><td>${esc(l.title || id)}</td><td>${esc(what)}</td></tr>`);
+    }
+  }
+  const imp = S.imported;
+  const impRows = imp ? imp.sessions.slice().reverse().map(x => `<tr><td>${x.date ? shortDate(x.date) : ''}</td><td>${x.kind}</td><td>${[x.min != null ? `${x.min} min` : '', x.dist != null ? `${dec(x.dist)} km` : '', x.inc != null ? `${dec(x.inc)}%` : '', x.vert != null ? `${x.vert} m↑` : '', x.hr ? `${x.hr} bpm` : ''].filter(Boolean).join(' · ')}</td></tr>`).join('') : '';
+  const maxes = S.e1rmLog.slice().reverse().slice(0, 60).map(x => `<tr><td>${shortDate(x.date)}</td><td>${esc(x.lift)}</td><td>${x.from != null ? dec(x.from) : '–'} → ${dec(x.to)} ${esc(x.unit || 'kg')}</td><td class="muted">${esc(x.why || '')}</td></tr>`).join('');
+  const marked = Object.entries(S.days).filter(([, v]) => v.tags?.length || v.note || v.morningHr).sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([dt, v]) => `<tr><td>${shortDate(dt)}</td><td>${[S.shifts[dt] ? '24h shift' : '', ...(v.tags || [])].filter(Boolean).map(esc).join(', ')}${v.morningHr ? ` · HR ${v.morningHr}` : ''}</td><td>${esc(v.note || '')}</td></tr>`).join('');
+  const shifts = Object.keys(S.shifts).sort().reverse().map(shortDate).join(', ');
+  return `<header class="hdr"><div class="htop"><div class="wk">History</div></div></header>
+    <h3 class="pad">Logged sessions</h3><div class="pad">${rows.length ? `<table>${rows.join('')}</table>` : '<p class="muted">Nothing logged yet.</p>'}</div>
+    <h3 class="pad">Day markings</h3><div class="pad">${marked ? `<table>${marked}</table>` : '<p class="muted">None.</p>'}</div>
+    <h3 class="pad">24h shifts</h3><p class="pad note">${shifts || 'None.'}</p>
+    <h3 class="pad">Estimated max changes</h3><div class="pad">${maxes ? `<table>${maxes}</table>` : '<p class="muted">None yet.</p>'}</div>
+    ${imp ? `<h3 class="pad">Imported from ${esc(imp.from)} (cycle ${imp.cycle})</h3><div class="pad"><table>${impRows}</table></div>` : ''}`;
+}
+
+// ---------- Setup ----------
+const numIn = (path, val, label, mode = 'decimal') => `<div class="fld"><label>${label}</label><input type="text" inputmode="${mode}" autocomplete="off" data-p="${path}" value="${val != null ? dec(val) : ''}"></div>`;
+
+function renderSetup() {
+  const p = S.profile, a = p.athlete, av = p.availability;
+  const focusOpts = sel => `<option value="">—</option>` + Object.entries(FOCUS).map(([id, f]) => `<option value="${id}" ${sel === id ? 'selected' : ''}>${esc(f.name)}</option>`).join('');
+  const pin = ui.pinDraft || av.strengthDays || [];
+  const dayOpts = sel => `<option value="">auto</option>` + DAY_NAMES.map((n, i) => `<option value="${i}" ${sel === i ? 'selected' : ''}>${n}</option>`).join('');
+  let check = '';
+  try {
+    const { buildPlan } = window.__engine;
+    const pl = buildPlan(JSON.parse(JSON.stringify(p)));
+    check = pl.focuses.map(f => `${f.rank}. ${esc(f.name)} (${f.weight})`).join(' · ') + (pl.notes.length ? pl.notes.filter(n => !/Heavy lifting days/.test(n.message)).map(noteLine).join('') : '');
+  } catch (e) { check = `<span class="warn">${esc(e.message)}</span>`; }
+  const pu = a.assisted?.pullup || {};
+  const pos = currentPos(S);
+  const loggedInCycle = S.cycle && Object.keys(S.logs).some(dt => cyclePos(S.cycle.start, dt) && Object.values(S.logs[dt].sessions).some(isLogged));
+  return `<header class="hdr"><div class="htop"><div class="wk">Setup</div><div class="blk">${S.cycle ? `Cycle ${S.cycle.n} from ${shortDate(S.cycle.start)}` : 'No cycle yet'}</div></div></header>
+  <div class="card"><h3 style="margin-top:0">Focuses (ranked)</h3>
+    ${[0, 1, 2].map(i => `<div class="fld" style="margin-bottom:6px"><label>${i + 1}.</label><select data-focus="${i}">${focusOpts(p.focuses[i])}</select></div>`).join('')}
+    <div class="note">${check}</div>${chips(['G1-2', 'G1-4', 'G4'])}</div>
+  <div class="card"><h3 style="margin-top:0">Training days</h3>
+    <div>${DAY_NAMES.map((n, i) => `<button class="tg ${av.trainingDays.includes(i) ? 'sel' : ''}" data-tday="${i}">${n}</button>`).join('')}</div>
+    <div class="flds">${numIn('availability.morningMin', av.morningMin, 'Morning minutes', 'numeric')}${numIn('availability.afternoonMin', av.afternoonMin, 'Afternoon minutes', 'numeric')}
+      <div class="fld"><label>Lifting day 1</label><select data-pin="0">${dayOpts(pin[0])}</select></div><div class="fld"><label>Lifting day 2</label><select data-pin="1">${dayOpts(pin[1])}</select></div>
+      <div class="fld"><label>Alternating sets</label><select data-p="availability.pairSets" data-raw="1">${['auto', 'always', 'never'].map(x => `<option ${av.pairSets === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div></div>${chips(['J4', 'J7'])}</div>
+  <div class="card"><h3 style="margin-top:0">You</h3><div class="flds">
+    ${numIn('athlete.bodyweightKg', a.bodyweightKg, 'Bodyweight kg')}${numIn('athlete.age', a.age, 'Age', 'numeric')}
+    ${numIn('athlete.aetBpm', a.aetBpm, 'AeT bpm (tested)', 'numeric')}${numIn('athlete.ltBpm', a.ltBpm, 'LT bpm (30-min test)', 'numeric')}
+    ${numIn('athlete.currentWeeklyMinutes', a.currentWeeklyMinutes, 'Current weekly endurance min', 'numeric')}${numIn('athlete.maxWeeklyEnduranceMin', a.maxWeeklyEnduranceMin, 'Weekly cap min', 'numeric')}
+    ${numIn('athlete.liftingYears', a.liftingYears, 'Years lifting')}${numIn('athlete.meWorkoutsDone', a.meWorkoutsDone, 'ME workouts done', 'numeric')}</div>
+    <h3>Estimated maxes (kg)</h3><div class="flds">
+    ${['squat', 'bench', 'rdl', 'row'].map(l => numIn(`athlete.e1RM.${l}`, a.e1RM?.[l], { squat: 'Back squat', bench: 'Bench press', rdl: 'Romanian deadlift', row: 'Row' }[l])).join('')}</div>
+    <h3>Assisted pull-up</h3><div class="flds three">${numIn('athlete.assisted.pullup.assistKg', pu.assistKg, 'Assist kg')}${numIn('athlete.assisted.pullup.reps', pu.reps, 'Reps', 'numeric')}${numIn('athlete.assisted.pullup.sets', pu.sets, 'Sets', 'numeric')}</div>
+    ${chips(['T1', 'T4', 'J3', 'J5', 'S6'])}</div>
+  <div class="card"><h3 style="margin-top:0">Cycle</h3>
+    ${S.cycle ? `<p class="note">Changes above apply when you rebuild.${loggedInCycle ? ' <span class="warn">You have logged sessions in this cycle: rebuilding changes the plan of the weeks you already trained (your logs stay).</span>' : ''}</p>
+      <div class="row"><button class="btn pri" data-act="rebuild">Rebuild this cycle</button><button class="btn" data-act="recal">Recalibrate now</button></div>
+      <h3>Restart from a week</h3><div class="flds"><div class="fld"><label>Week</label><select id="rsWeek">${[1, 2, 3, 4, 5, 6, 7, 8].map(w => `<option ${w === pos?.week ? 'selected' : ''}>${w}</option>`).join('')}</select></div>
+      <div class="fld"><label>Starting Monday</label><input type="date" id="rsDate" value="${nextMonday(today())}"></div></div>
+      <div class="row"><button class="btn" data-act="restart">Restart from this week</button></div>
+      <h3>Finish cycle → plan the next</h3><div class="flds three">${`<div class="fld"><label>New AeT</label><input type="text" inputmode="numeric" id="fcAet" placeholder="${a.aetBpm ?? ''}"></div><div class="fld"><label>New LT</label><input type="text" inputmode="numeric" id="fcLt" placeholder="${a.ltBpm ?? ''}"></div><div class="fld"><label>Weeks off</label><input type="text" inputmode="numeric" id="fcOff" value="0"></div>`}</div>
+      <div class="row"><button class="btn" data-act="finish">Finish cycle</button></div>${chips(['J6', 'P1', 'P11', 'M2', 'T7'])}`
+      : `<div class="row"><label class="small muted" style="flex:1">First Monday<input type="date" id="startDate" value="${nextMonday(today())}"></label><button class="btn ok" data-act="start">Start cycle</button></div>`}
+  </div>
+  <div class="card"><h3 style="margin-top:0">Your data</h3><p class="note">Everything lives on this phone only. Back up every couple of weeks.</p>
+    <div class="row"><button class="btn pri" data-act="backup">Back up my data</button><button class="btn" data-act="import-file">Restore / import file</button><button class="btn" data-act="paste">Paste backup</button></div>
+    <div class="row"><label class="small muted">Decimal sign <select data-sep="1"><option value="," ${S.settings.decimalSep !== '.' ? 'selected' : ''}>comma 6,5</option><option value="." ${S.settings.decimalSep === '.' ? 'selected' : ''}>point 6.5</option></select></label></div>
+    <p class="small muted">Both 6,5 and 6.5 are always accepted when typing. App v${APP_VERSION}, engine ${planFor(S)?.version || window.__engine?.version || ''}. <span id="swState"></span></p></div>`;
+}
+
+// ---------- Rules ----------
+function renderRules() {
+  const q = (ui.ruleQuery || '').toLowerCase();
+  const used = new Set(planFor(S)?.rulesUsed || []);
+  const rs = allRules().filter(r => !q || `${r.id} ${r.rule} ${r.source} ${r.quote}`.toLowerCase().includes(q));
+  return `<header class="hdr"><div class="htop"><div class="wk">Rules</div><div class="blk">${allRules().length} rules · ${used.size} in this cycle</div></div>
+    <div class="pad" style="padding-bottom:10px"><input type="search" id="ruleQ" placeholder="Search rules" value="${esc(ui.ruleQuery || '')}"></div></header>
+    ${rs.map(r => `<div class="card ${used.has(r.id) ? '' : 'opt'}"><b class="rc">${esc(r.id)}</b> <span class="small muted">${esc(r.source)} · ${esc(r.where)}</span><div class="note"><b>${esc(r.rule)}</b></div><div class="quote">“${esc(r.quote)}”</div></div>`).join('')}`;
+}
+
+function showRule(id) {
+  const r = rule(id);
+  if (!r) return;
+  openSheet(`<b class="rc">${esc(r.id)}</b> <span class="small muted">${esc(r.area)}</span><h2 style="margin:8px 0">${esc(r.rule)}</h2><div class="quote">“${esc(r.quote)}”</div><p class="small muted">${esc(r.source)} · ${esc(r.where)}</p><button class="btn wide" data-act="close">Close</button>`);
+}
+function openSheet(html) { const s = $('#sheet'); s.innerHTML = `<div class="in">${html}</div>`; s.hidden = false; }
+function closeSheet() { $('#sheet').hidden = true; $('#sheet').innerHTML = ''; }
+function toast(msg) { const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), 2600); }
+
+// ---------- recalibration ----------
+function openRecal() {
+  const props = proposeMaxes(S, today());
+  const names = { squat: 'Back squat', bench: 'Bench press', rdl: 'Romanian deadlift', row: 'Row', pullup: 'Assisted pull-up (assist kg)' };
+  const rows = Object.entries(props).map(([lift, x]) => x.kind === 'assisted'
+    ? `<tr><td>${names[lift] || lift}</td><td>${dec(x.current.assistKg)} kg × ${x.current.reps}</td><td><input type="text" inputmode="decimal" data-recal="${lift}" data-kind="assist" value="${dec(x.proposed.assistKg)}"> × ${x.proposed.reps}</td></tr>`
+    : `<tr><td>${names[lift] || lift}<div class="small muted">${x.n} session${x.n > 1 ? 's' : ''}</div></td><td>${x.current != null ? dec(x.current) : '–'}</td><td><input type="text" inputmode="decimal" data-recal="${lift}" value="${dec(x.proposed)}"></td></tr>`).join('');
+  openSheet(`<h2>New estimated maxes</h2><p class="note">From your last rated build-week sessions (up to 3 per lift). Edit anything before applying. The cycle is rebuilt with the new numbers; sessions you already logged keep what you lifted.</p>
+    ${rows ? `<table><tr><th>Lift</th><th>Now</th><th>New</th></tr>${rows}</table>` : '<p class="muted">No rated build-week sessions yet. Rate lifts with Had more / On target / Grindy / Missed after your sets.</p>'}
+    ${chips(['HA-T2', 'J13', 'J5', 'P11'])}<div class="row">${rows ? '<button class="btn pri" data-act="recal-apply">Apply</button>' : ''}<button class="btn" data-act="close">Cancel</button></div>`);
+  ui.recalProps = props;
+}
+
+// ---------- events ----------
+document.addEventListener('click', e => {
+  const b = e.target.closest('button, [data-act]');
+  if (!b) { if (e.target.id === 'sheet') closeSheet(); return; }
+  const ds = b.dataset;
+  if (ds.tab) { ui.tab = ds.tab; closeSheet(); window.scrollTo(0, 0); render(); return; }
+  if (ds.rule) { showRule(ds.rule); return; }
+  if (ds.week) { ui.week = +ds.week; render(); return; }
+  if (ds.day != null && b.classList.contains('day')) { ui.day = +ds.day; render(); return; }
+  if (ds.tag) {
+    const info = dayInfo(S, ds.date);
+    info.tags = info.tags.includes(ds.tag) ? info.tags.filter(t => t !== ds.tag) : [...info.tags, ds.tag];
+    commit(); return;
+  }
+  if (ds.tday != null) {
+    const d = +ds.tday, td = S.profile.availability.trainingDays;
+    S.profile.availability.trainingDays = td.includes(d) ? td.filter(x => x !== d) : [...td, d].sort();
+    commit(); return;
+  }
+  if (ds.set != null) return onSet(ds.k, +ds.set);
+  if (ds.tap) return onTap(ds.k, ds.tap);
+  if (ds.reps != null) return onReps(ds.k, +ds.reps);
+  if (ds.act) return onAct(ds.act, ds, b);
+});
+
+function findSession(date, id) {
+  const pos = cyclePos(S.cycle.start, date);
+  const v = weekView(S, pos.week);
+  return { v, s: v.days[pos.day].sessions.find(x => x.id === id) };
+}
+
+function liftLog(k) {
+  const [date, id, lift] = k.split('|');
+  const log = sessionLog(S, date, id);
+  const { v, s } = findSession(date, id);
+  log.title = s?.title;
+  if (lift == null) return { log, s, v };
+  log.lifts = log.lifts || {};
+  const ll = log.lifts[lift] = log.lifts[lift] || {};
+  const l = s?.lifts?.find(x => x.lift === lift);
+  if (l && !ll.presc) ll.presc = { loadKg: l.loadKg, assistKg: l.assistKg ?? null, reps: l.reps, sets: l.sets, rpe: l.rpe, deload: v.type === 'recovery', week: v.week };
+  return { log, ll, s, v, l };
+}
+
+function onSet(k, i) {
+  const parts = k.split('|');
+  if (parts.length === 2) { // ME rounds
+    const { log } = liftLog(k);
+    log.sets = log.sets || [];
+    log.sets[i] = !log.sets[i];
+    commit(); return;
+  }
+  const { ll, l } = liftLog(k);
+  ll.sets = ll.sets || [];
+  ll.sets[i] = !ll.sets[i];
+  // The load is locked as soon as the first set is ticked: later max changes never rewrite it.
+  if (l && ll.sets.some(Boolean)) {
+    if (l.assistKg != null) ll.assistKg = ll.assistKg ?? l.assistKg; else ll.loadKg = ll.loadKg ?? l.loadKg;
+  }
+  commit();
+}
+function onTap(k, tap) {
+  const { ll } = liftLog(k);
+  if (tap === 'missed') { ui.openMissed[k] = true; ll.tap = 'missed'; ll.repsGot = ll.repsGot ?? null; }
+  else { ll.tap = ll.tap === tap ? null : tap; delete ll.repsGot; delete ui.openMissed[k]; }
+  commit();
+}
+function onReps(k, r) { const { ll } = liftLog(k); ll.tap = 'missed'; ll.repsGot = r; commit(); }
+
+async function onAct(act, ds) {
+  if (act === 'close') return closeSheet();
+  if (act === 'shift') { toggleShift(S, ds.date); commit(); toast(S.shifts[ds.date] ? 'Shift marked. The week is rearranged.' : 'Shift removed.'); return; }
+  if (act === 'done') { const { log } = liftLog(ds.k); log.done = !log.done; commit(); return; }
+  if (act === 'mode') { const { log } = liftLog(ds.k); log.mode = log.mode === 'bike' ? 'foot' : 'bike'; commit(); return; }
+  if (act === 'start') {
+    const d = $('#startDate')?.value || nextMonday(today());
+    const start = mondayOf(d);
+    try { startCycle(S, { start }); reapplyShifts(S); } catch (e) { ui.tab = 'setup'; render(); toast(`Can't start yet: ${e.message}`); return; }
+    const p = currentPos(S); ui.week = p.week; ui.day = p.day; ui.tab = 'week';
+    if (weekdayOf(d) !== 0) toast(`Cycles start on a Monday: ${shortDate(start)}.`);
+    commit(); return;
+  }
+  if (act === 'rebuild') {
+    try { rebuildCycle(S); } catch (e) { toast(e.message); return; }
+    commit(); toast('Cycle rebuilt.'); return;
+  }
+  if (act === 'restart') {
+    const w = +$('#rsWeek').value, m = mondayOf($('#rsDate').value || nextMonday(today()));
+    restartFromWeek(S, w, m);
+    const p = currentPos(S); ui.week = p.week; ui.day = p.day; ui.tab = 'week';
+    commit(); toast(`Week ${w} now starts ${shortDate(m)}.`); return;
+  }
+  if (act === 'finish') {
+    const aet = parseDecimal($('#fcAet').value), lt = parseDecimal($('#fcLt').value), off = parseDecimal($('#fcOff').value) || 0;
+    if (!confirmInline('finish')) return;
+    if (aet) S.thresholds.push({ date: today(), aet, lt: lt || null });
+    finishCycle(S, { e1RM: S.profile.athlete.e1RM, aetBpm: aet || undefined, ltBpm: lt || undefined, weeksOff: off });
+    const p = currentPos(S); ui.week = p.week; ui.day = p.day; ui.tab = 'week';
+    commit(); toast(`Cycle ${S.cycle.n} planned from ${shortDate(S.cycle.start)}.`); return;
+  }
+  if (act === 'recal') return openRecal();
+  if (act === 'recal-apply') {
+    const vals = {};
+    document.querySelectorAll('[data-recal]').forEach(i => {
+      const v = parseDecimal(i.value);
+      if (v == null || Number.isNaN(v)) return;
+      const lift = i.dataset.recal;
+      vals[lift] = i.dataset.kind === 'assist' ? { assistKg: v, reps: ui.recalProps[lift].proposed.reps } : v;
+    });
+    applyMaxes(S, vals, today());
+    try { rebuildCycle(S); } catch (e) { toast(e.message); }
+    closeSheet(); commit(); toast('Maxes updated, cycle rebuilt.'); return;
+  }
+  if (act === 'backup') return backup();
+  if (act === 'import-file') return pickFile();
+  if (act === 'paste') {
+    openSheet(`<h2>Paste backup</h2><textarea id="pasteBox" rows="8" placeholder="Paste the JSON here"></textarea><div class="row"><button class="btn pri" data-act="paste-go">Import</button><button class="btn" data-act="close">Cancel</button></div>`);
+    return;
+  }
+  if (act === 'paste-go') { const t = $('#pasteBox').value; closeSheet(); return restoreText(t); }
+  if (act === 'confirm-yes') { ui.confirmed = ds.what; closeSheet(); onAct(ds.what, ds); return; }
+}
+
+// Two-step confirm without browser dialogs.
+function confirmInline(what) {
+  if (ui.confirmed === what) { ui.confirmed = null; return true; }
+  const msgs = { finish: 'Finish this cycle and plan the next one? The finished cycle is archived with its logs.', restore: 'Replace everything on this phone with the backup?' };
+  openSheet(`<h2>Are you sure?</h2><p class="note">${msgs[what]}</p><div class="row"><button class="btn pri" data-act="confirm-yes" data-what="${what}">Yes</button><button class="btn" data-act="close">Cancel</button></div>`);
+  return false;
+}
+
+function backup() {
+  const data = JSON.stringify({ app: 'skimo-pwa', v: STATE_VERSION, saved: new Date().toISOString(), state: S }, null, 1);
+  const blob = new Blob([data], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `skimo-pwa-backup-${today()}.json`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  S.lastBackup = today(); commit(false);
+  toast('Backup saved. Keep it in Files or iCloud Drive.');
+}
+
+function pickFile() {
+  const i = document.createElement('input');
+  i.type = 'file'; i.accept = '.json,application/json,text/plain';
+  i.onchange = async () => { const f = i.files[0]; if (f) restoreText(await f.text()); };
+  i.click();
+}
+
+let pendingRestore = null;
+function restoreText(text) {
+  let o;
+  try { o = JSON.parse(text); } catch { toast('That is not a valid backup (JSON could not be read).'); return; }
+  if (o && o.app === 'skimo-pwa' && o.state) {
+    pendingRestore = o.state;
+    openSheet(`<h2>Restore backup?</h2><p class="note">From ${esc(o.saved || 'unknown date')}. This replaces everything on this phone.</p><div class="row"><button class="btn pri" data-act="restore-go">Restore</button><button class="btn" data-act="close">Cancel</button></div>`);
+    return;
+  }
+  if (isV2Backup(o)) {
+    const { kept } = importV2(S, o);
+    if (S.cycle) { try { rebuildCycle(S); } catch (e) { toast(e.message); } } else reapplyShifts(S);
+    commit();
+    openSheet(`<h2>Imported from your old app</h2><p class="note">Carried over: ${kept.map(esc).join(', ')}. Old sessions, notes and markings are under History. Check Setup, then start the cycle.</p><button class="btn wide" data-act="close">OK</button>`);
+    return;
+  }
+  toast('Not a Skimo backup.');
+}
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-act="restore-go"]') && pendingRestore) {
+    S = { ...emptyState(), ...pendingRestore }; pendingRestore = null;
+    if (S.cycle) reapplyShifts(S);
+    const p = currentPos(S); if (p) { ui.week = p.week; ui.day = p.day; }
+    closeSheet(); commit(); toast('Backup restored.');
+  }
+});
+
+// Typing: save as you go without re-rendering (keeps focus), validate decimals.
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (t.id === 'ruleQ') { ui.ruleQuery = t.value; const pos = t.selectionStart; render(); const n = $('#ruleQ'); n.focus(); n.setSelectionRange(pos, pos); return; }
+  if (t.dataset.f && t.dataset.k) {
+    const { log } = liftLog(t.dataset.k);
+    const v = parseDecimal(t.value);
+    const bad = Number.isNaN(v);
+    t.classList.toggle('bad', bad);
+    if (bad) return;
+    log[t.dataset.f] = v;
+    if ((t.dataset.f === 'dist' || t.dataset.f === 'inc')) {
+      const vert = t.closest('.card').querySelector('[data-f="vert"]');
+      const auto = verticalFrom(log.dist, log.inc);
+      if (vert) vert.placeholder = auto ?? '—';
+    }
+    store.save(S); return;
+  }
+  if (t.dataset.load) {
+    const v = parseDecimal(t.value);
+    const bad = Number.isNaN(v);
+    t.classList.toggle('bad', bad);
+    if (bad) return;
+    const { ll } = liftLog(t.dataset.load);
+    if (t.dataset.assist) ll.assistKg = v; else ll.loadKg = v;
+    store.save(S); return;
+  }
+  if (t.dataset.day) {
+    const info = dayInfo(S, t.dataset.day);
+    if (t.dataset.df === 'morningHr') { const v = parseDecimal(t.value); t.classList.toggle('bad', Number.isNaN(v)); if (!Number.isNaN(v)) info.morningHr = v; }
+    else info[t.dataset.df] = t.value;
+    store.save(S); return;
+  }
+  if (t.dataset.p && !t.dataset.raw) {
+    const v = parseDecimal(t.value);
+    t.classList.toggle('bad', Number.isNaN(v));
+    if (Number.isNaN(v)) return;
+    setPath(S.profile, t.dataset.p, v);
+    store.save(S);
+  }
+});
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.dataset.focus != null) {
+    const f = [...S.profile.focuses]; f[+t.dataset.focus] = t.value || null;
+    S.profile.focuses = f.filter(Boolean);
+    commit(); return;
+  }
+  if (t.dataset.pin != null) {
+    // The engine takes both lifting days or none (J4); keep a half-filled choice in the UI only.
+    const pin = ui.pinDraft || [...(S.profile.availability.strengthDays || [null, null])];
+    pin[+t.dataset.pin] = t.value === '' ? null : +t.value;
+    ui.pinDraft = pin;
+    S.profile.availability.strengthDays = pin.every(x => x != null) ? [...pin] : null;
+    if (pin.every(x => x == null) || pin.every(x => x != null)) ui.pinDraft = null;
+    commit(); return;
+  }
+  if (t.dataset.raw) { setPath(S.profile, t.dataset.p, t.value); commit(); return; }
+  if (t.dataset.sep) { S.settings.decimalSep = t.value; commit(); return; }
+  // Reformat in place (6.5 -> 6,5) without re-rendering, so focus can move to the next field.
+  if (t.dataset.p || t.dataset.f || t.dataset.load || t.dataset.recal) {
+    const v = parseDecimal(t.value);
+    if (v != null && !Number.isNaN(v) && t.getAttribute('inputmode') === 'decimal') t.value = dec(v);
+    store.save(S);
+  }
+});
+
+function setPath(obj, path, v) {
+  const ks = path.split('.');
+  let o = obj;
+  for (const k of ks.slice(0, -1)) o = o[k] = o[k] ?? {};
+  o[ks[ks.length - 1]] = v;
+}
+
+
+window.addEventListener('online', () => render());
+window.addEventListener('offline', () => render());
+window.addEventListener('pageshow', () => { if (S.cycle) { reapplyShifts(S); render(); } });
+import('./engine/index.js').then(m => { window.__engine = m; boot(); });
+// Flush pending writes when the app is backgrounded or closed.
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') store.saveNow(S); });
+window.addEventListener('pagehide', () => store.saveNow(S));

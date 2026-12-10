@@ -1,0 +1,43 @@
+{
+  "athlete": {
+    "bodyweightKg": 84,
+    "aetBpm": 125,
+    "ltBpm": null,
+    "liftingYears": 0.5,
+    "annualHours": null,
+    "currentWeeklyMinutes": 175,
+    "halfSquatBodyweight": false,
+    "meWorkoutsDone": 0,
+    "e1RM": {
+      "squat": 61.1,
+      "bench": 52.9,
+      "rdl": 62.5,
+      "row": 42.4
+    },
+    "maxWeeklyEnduranceMin": 540,
+    "assisted": {
+      "pullup": {
+        "assistKg": 35,
+        "reps": 7,
+        "sets": 3
+      }
+    }
+  },
+  "availability": {
+    "trainingDays": [
+      0,
+      1,
+      2,
+      3,
+      4
+    ],
+    "morningMin": 60,
+    "afternoonMin": 180,
+    "strengthDays": null
+  },
+  "focuses": [
+    "general_strength",
+    "aerobic_base",
+    "uphill_endurance"
+  ]
+}

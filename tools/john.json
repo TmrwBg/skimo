@@ -21,7 +21,8 @@
         "reps": 7,
         "sets": 3
       }
-    }
+    },
+    "baseWeeksBefore": 13
   },
   "availability": {
     "trainingDays": [

@@ -4,14 +4,16 @@ import { DAY_NAMES } from './engine/util.js';
 import {
   emptyState, planFor, startCycle, rebuildCycle, weekView, toggleShift, currentPos, sessionLog, dayInfo,
   finishCycle, restartFromWeek, reapplyShifts, isLogged, TAGS, STATE_VERSION,
+  toggleTour, retestDue, tourGrade, tourCountsAsMe, migrate, gradeAlert,
 } from './lib/model.js';
-import { parseDecimal, fmtDecimal, verticalFrom } from './lib/num.js';
+import { parseDecimal, fmtDecimal, verticalFrom, parseSteps } from './lib/num.js';
 import { todayISO, addDays, shortDate, nextMonday, mondayOf, weekdayOf, cyclePos } from './lib/dates.js';
-import { TAPS, proposeMaxes, applyMaxes } from './lib/e1rm.js';
+import { TAPS, proposeStarts, applyStarts, maxForStart } from './lib/e1rm.js';
 import { isV2Backup, importV2 } from './lib/import-v2.js';
 import * as store from './lib/store.js';
+import { CATALOG, PATTERNS, ORIGINAL, exerciseInfo, activeSwap, swappedLift } from './lib/swaps.js';
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.5.0';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const dec = x => fmtDecimal(x, { sep: S.settings?.decimalSep || ',' });
@@ -23,7 +25,7 @@ const today = () => todayISO();
 // ---------- boot ----------
 async function boot() {
   const saved = await store.load();
-  if (saved && saved.v === STATE_VERSION) S = { ...emptyState(), ...saved };
+  if (saved && saved.v === STATE_VERSION) S = migrate({ ...emptyState(), ...saved });
   const pos = currentPos(S);
   if (pos) { ui.week = pos.week; ui.day = pos.day; }
   if (S.cycle) reapplyShifts(S); // new day: newly past days freeze
@@ -55,27 +57,33 @@ function renderWeek() {
   const maxMin = Math.max(...plan.weeks.map(w => w.endurance.totalMin));
   const bars = plan.weeks.map((w, i) => {
     const hasMe = w.days.some(d => d.sessions.some(s => s.kind === 'me'));
-    const cls = ['pk', w.type === 'recovery' ? 'rec' : '', i + 1 === ui.week ? 'on' : '', pos && i + 1 < pos.week ? 'past' : '', hasMe ? 'me' : ''].join(' ');
+    const cls = ['pk', w.type === 'recovery' || w.type === 'taper' ? 'rec' : '', w.type === 'race' ? 'race' : '', w.phase === 'precomp' ? 'pre' : '', i + 1 === ui.week ? 'on' : '', pos && i + 1 < pos.week ? 'past' : '', hasMe ? 'me' : ''].join(' ');
     return `<button class="${cls}" style="height:${Math.max(8, Math.round(w.endurance.totalMin / maxMin * 100))}%" data-week="${i + 1}" aria-label="Week ${i + 1}"><b>${i + 1}</b></button>`;
   }).join('');
   const dayTabs = v.days.map(d => {
     const info = S.days[d.date];
     const logged = Object.values(S.logs[d.date]?.sessions || {}).some(isLogged);
     const cls = ['day', d.day === ui.day ? 'sel' : '', d.training ? '' : 'rest', d.date === today() ? 'today' : ''].join(' ');
-    return `<button class="${cls}" data-day="${d.day}">${S.shifts[d.date] ? '<span class="shiftmark">24h</span>' : ''}${info?.tags?.length || info?.note ? '<span class="tagdot"></span>' : ''}<div class="d">${d.name}</div><div class="t">${shortDate(d.date)}</div><div class="dot ${logged ? '' : 'no'}"></div></button>`;
+    return `<button class="${cls}" data-day="${d.day}">${S.shifts[d.date] ? '<span class="shiftmark">24h</span>' : S.tours?.[d.date] ? '<span class="shiftmark tour">ski</span>' : ''}${info?.tags?.length || info?.note ? '<span class="tagdot"></span>' : ''}<div class="d">${d.name}</div><div class="t">${shortDate(d.date)}</div><div class="dot ${logged ? '' : 'no'}"></div></button>`;
   }).join('');
   const end = v.endurance;
-  const hdr = `<header class="hdr"><div class="htop"><div class="wk">Week ${ui.week}<span>${v.type}</span></div>
-    <div class="blk">${navigator.onLine ? '' : '<span class="offpill">Offline</span> '}Cycle ${S.cycle.n} · ${shortDate(v.start)}–${shortDate(addDays(v.start, 6))}<br>${end.totalMin} min endurance</div></div>
+  const typeTxt = v.type === 'race' ? 'race week' : v.phase === 'precomp' ? `${v.type} · precomp` : v.type;
+  const hdr = `<header class="hdr"><div class="htop"><div class="wk">Week ${ui.week}<span>${typeTxt}</span></div>
+    <div class="blk">${navigator.onLine ? '' : '<span class="offpill">Offline</span> '}Cycle ${S.cycle.n} · ${shortDate(v.start)}–${shortDate(addDays(v.start, 6))}<br>${v.loggedMin ? `${v.loggedMin} of ` : ''}${end.totalMin} min endurance</div></div>
     <div class="elev">${bars}</div><div class="days">${dayTabs}</div></header>`;
 
   const parts = [hdr];
   if (pos?.before) parts.push(`<div class="banner info">This cycle starts on ${shortDate(S.cycle.start)}.</div>`);
   if (pos?.after) parts.push(`<div class="banner info">This cycle has ended. Finish it under Setup to plan the next one.</div>`);
+  const due = retestDue(S, today());
+  if (due && pos && ui.week === pos.week) {
+    parts.push(`<div class="card hl"><div class="note"><b>${due.last ? `Your last AeT/LT test was ${shortDate(due.last)}, ${due.age} days ago.` : 'No AeT/LT test logged yet.'}</b> Recheck when it suits you: AeT with the 1-hour drift test, LT with the 30-min uphill test. Enter the results in Setup.${chips(['J18', 'T4', 'T1', 'T7'])}</div>
+      <div class="row"><button class="btn small" data-tab="setup">Enter results</button><button class="btn small" data-act="retest-snooze">Remind me in 2 weeks</button></div></div>`);
+  }
   // Recalibration prompt: week 5 (engine HA-T2 note) and the last week.
   if (v.strength.recalibrate || ui.week === 8) {
-    const msg = v.strength.recalibrate ? v.strength.recalibrate.message : 'Cycle end: recalibrate maxes before the next cycle.';
-    parts.push(`<div class="card hl"><div class="note"><b>${esc(msg)}</b>${chips(v.strength.recalibrate?.rules || ['HA-T2', 'J13'])}</div><button class="btn pri small" data-act="recal">Review new maxes</button></div>`);
+    const msg = ui.week === 8 ? 'Cycle end: set the next block\'s start loads from your RPE 7 sets.' : 'New block: set its start loads from your RPE 7 sets.';
+    parts.push(`<div class="card hl"><div class="note"><b>${msg}</b>${chips(['J13', 'R6', 'HA-T2'])}</div><button class="btn pri small" data-act="recal">Review start loads</button></div>`);
   }
   parts.push(`<div class="card"><details ${v.notes.length && ui.week === pos?.week ? '' : ''}><summary>Week ${ui.week} notes · long ${end.longMin} min · ${end.changePct >= 0 ? '+' : ''}${end.changePct}% volume</summary>
     ${noteLine({ message: `Endurance ${end.totalMin} min this week, long session ${end.longMin} min, Z3 share ${end.z3Pct}%.`, rules: end.rules })}
@@ -83,10 +91,13 @@ function renderWeek() {
 
   const d = v.days[ui.day];
   const st = v.statuses[ui.day];
-  const shiftTxt = { shift: '24h shift starts today: morning lift only, stop at the prescribed RPE.', after: 'Day after a 24h shift: nothing prescribed but an optional recovery walk.', before: 'Shift tomorrow: no ME, intervals or long session today.' }[st];
-  if (shiftTxt) parts.push(`<div class="banner">${shiftTxt}${chips([{ shift: 'J8', after: 'J9', before: 'J10' }[st]])}</div>`);
+  const ga = pos && ui.week === pos.week ? gradeAlert(S, today()) : null;
+  if (ga) parts.push(`<div class="banner">${esc(ga.message)} UA: stop and assess. You may not be absorbing the training, because the load is too high or recovery too short. Grades never change the plan.${chips(['Q2', 'J22'])}</div>`);
+  const shiftTxt = { shift: '24h shift starts today: morning lift only, stop at the prescribed RPE.', after: 'Day after a 24h shift: nothing prescribed but an optional recovery walk.', before: 'Shift tomorrow: no ME, intervals or long session today.', tour: 'Ski tour day: the tour is the training. Log it below.', afterTour: 'Day after a ski tour: no hard session and no heavy leg lifting today.' }[st];
+  if (shiftTxt) parts.push(`<div class="banner ${st === 'tour' ? 'info' : ''}">${shiftTxt}${chips([{ shift: 'J8', after: 'J9', before: 'J10', tour: 'J15', afterTour: 'J15' }[st]])}</div>`);
   if (!d.sessions.length) parts.push(`<div class="card"><div class="muted">${d.training ? 'Nothing planned today.' : 'Rest day.'}</div></div>`);
   for (const s of d.sessions) parts.push(renderSession(s, d, v));
+  parts.push(`<div class="pad row"><button class="btn ${S.tours?.[d.date] ? 'warnb' : 'pri'} wide" data-act="tour" data-date="${d.date}">${S.tours?.[d.date] ? 'Remove ski tour' : 'Add ski tour this day'}</button></div>`);
   parts.push(`<div class="pad row"><button class="btn ${S.shifts[d.date] ? 'warnb' : ''} wide" data-act="shift" data-date="${d.date}">${S.shifts[d.date] ? 'Unmark 24h shift' : 'Mark 24h shift starting this day'}</button></div>`);
   parts.push(renderDayNotes(d.date));
   return parts.join('');
@@ -115,18 +126,30 @@ function renderSession(s, d, v) {
   const log = S.logs[d.date]?.sessions?.[s.id] || {};
   const done = isLogged(log) && (log.done || s.kind === 'strength');
   const cls = ['card', s.optional ? 'opt' : '', done ? 'done' : ''].join(' ');
-  const head = `<div class="slot">${esc(s.slot || '')}${s.optional ? ' · optional' : ''}</div>`;
+  const head = `<div class="slot">${esc(s.slot || '')}${s.optional ? ' · optional' : ''}</div>${s.cover ? `<div class="banner info" style="margin:4px 0 8px">${esc(s.cover)}${chips(['J15'])}</div>` : ''}`;
   if (s.kind === 'strength') return `<div class="${cls}">${head}${renderStrength(s, d, log, v)}</div>`;
   if (s.kind === 'me') return `<div class="${cls}">${head}${renderMe(s, d, log)}</div>`;
+  if (s.kind === 'tour') return `<div class="${['card', isLogged(log) ? 'done' : ''].join(' ')}">${renderTour(s, d, log)}</div>`;
+  if (s.kind === 'race') return `<div class="card hl"><div class="sh"><h2>Race day</h2></div><div class="note">Good luck. Log it as a ski tour if you want its numbers kept.</div>${chips(s.rules)}</div>`;
   return `<div class="${cls}">${head}${renderEndurance(s, d, log)}</div>`;
 }
 
+// The engine lift with any swap applied (J14).
+function effLift(s, l, log) {
+  const ex = activeSwap(S, l.lift, log);
+  if (!ex || ex === ORIGINAL[l.lift]) return l;
+  const sessionPct = s.lifts.find(x => x.pctE1RM)?.pctE1RM;
+  return swappedLift(S, l, ex, sessionPct);
+}
+const isAssisted = l => (l.swapped ? l.assistKg !== undefined : l.assistKg != null);
+
 function renderStrength(s, d, log, v) {
   const deload = v.type === 'recovery';
-  const lifts = s.lifts.map(l => {
+  const lifts = s.lifts.map(l0 => {
+    const l = effLift(s, l0, log);
     const ll = log.lifts?.[l.lift] || {};
     const sets = ll.sets || [];
-    const assisted = l.assistKg != null;
+    const assisted = isAssisted(l);
     const shown = assisted ? (ll.assistKg ?? l.assistKg) : (ll.loadKg ?? l.loadKg);
     const k = `${d.date}|${s.id}|${l.lift}`;
     const pips = Array.from({ length: l.sets }, (_, i) => `<button class="pip ${sets[i] ? 'on' : ''}" data-set="${i}" data-k="${k}">${l.reps}</button>`).join('');
@@ -136,9 +159,11 @@ function renderStrength(s, d, log, v) {
       taps = `<div class="taps">${Object.entries(TAPS).map(([t, x]) => `<button class="tapb ${ll.tap === t ? 'on' : ''} ${t === 'missed' && ll.tap === t ? 'bad' : ''}" data-tap="${t}" data-k="${k}"><b>${x.label}</b>${x.sub}</button>`).join('')}</div>`;
       if (ll.tap === 'missed' || ui.openMissed[k]) taps += `<div class="small muted">Reps on the last set:</div><div class="repsrow">${Array.from({ length: l.reps }, (_, r) => `<button class="${ll.repsGot === r ? 'on' : ''}" data-reps="${r}" data-k="${k}">${r}</button>`).join('')}</div>`;
     } else if (anySet && deload) taps = '<div class="small muted">Recovery week: no rating, maxes never move on a deload.</div>';
-    return `<div class="lift"><div class="lh"><div class="ln">${esc(l.name)}<small>${l.sets} × ${l.reps}${l.rpe ? ` · RPE ${dec(l.rpe)}` : ''}${l.pctE1RM ? ` · ${dec(l.pctE1RM)}% e1RM` : ''}</small></div>
-      <div class="ld"><input type="text" inputmode="decimal" autocomplete="off" data-load="${k}" data-assist="${assisted ? 1 : ''}" value="${shown != null ? dec(shown) : ''}" placeholder="${l.loadKg == null && !assisted ? 'find load' : ''}" aria-label="${assisted ? 'Assistance kg' : 'Load kg'}"><u>${assisted ? 'kg assistance' : 'kg'}${(assisted ? ll.assistKg : ll.loadKg) != null ? ' · adjusted' : ''}</u></div></div>
-      <div class="pips">${pips}</div>${taps}${chips(l.rules)}</div>`;
+    const swapBtn = `<button class="btn small" style="margin-top:6px" data-swapopen="${k}">${l.swapped ? 'Swapped · change' : 'Swap'}</button>`;
+    const findTxt = l.findLoad ? '<div class="small warn">New exercise: work up to a weight that feels like the prescribed RPE, type it, and tick your sets. That load seeds this exercise.</div>' : '';
+    return `<div class="lift"><div class="lh"><div class="ln">${esc(l.name)}${l.swapped ? ` <span class="small muted">(for ${esc(l0.name)})</span>` : ''}<small>${l.sets} × ${l.reps}${l.rpe ? ` · RPE ${dec(l.rpe)}` : ''}${l.pctE1RM ? ` · ${dec(l.pctE1RM)}% e1RM` : ''}</small></div>
+      <div class="ld"><input type="text" inputmode="decimal" autocomplete="off" data-load="${k}" data-assist="${assisted ? 1 : ''}" value="${shown != null ? dec(shown) : ''}" placeholder="${(l.loadKg == null && !assisted) || (assisted && l.assistKg == null) ? 'find load' : ''}" aria-label="${assisted ? 'Assistance kg' : 'Load kg'}"><u>${assisted ? 'kg assistance' : 'kg'}${(assisted ? ll.assistKg : ll.loadKg) != null ? ' · adjusted' : ''}</u></div></div>
+      ${swapBtn}${findTxt}<div class="pips">${pips}</div>${taps}${chips(l.rules)}</div>`;
   }).join('');
   const acc = (s.accessories || []).map((a, ai) => {
     const k = `${d.date}|${s.id}|acc${ai}`;
@@ -154,13 +179,27 @@ function renderStrength(s, d, log, v) {
 function renderMe(s, d, log) {
   const k = `${d.date}|${s.id}`;
   const sets = log.sets || [];
-  return `<div class="sh"><h2>${esc(s.title)}</h2><span class="mins">${s.minutes} min</span></div>
+  const mode = log.meMode || s.mode || 'gym';
+  const sw = s.outdoor ? `<div class="row"><button class="btn small ${mode === 'outdoor' ? 'pri' : ''}" data-act="memode" data-mode="outdoor" data-k="${k}">Outdoor</button><button class="btn small ${mode === 'gym' ? 'pri' : ''}" data-act="memode" data-mode="gym" data-k="${k}">Gym</button></div>` : '';
+  if (mode === 'outdoor' && s.outdoor) {
+    const o = s.outdoor;
+    return `<div class="sh"><h2>${esc(s.title)} · outdoor</h2><span class="mins">about ${o.minutes} min</span></div>${sw}
+    <div class="note">${esc(o.text)}</div>
+    <div class="flds three">
+      <div class="fld"><label>Minutes</label><input type="text" inputmode="numeric" data-f="min" data-k="${k}" value="${log.min ?? ''}" placeholder="${o.minutes}"></div>
+      <div class="fld"><label>Vertical m</label><input type="text" inputmode="decimal" autocomplete="off" data-f="vert" data-k="${k}" value="${log.vert ?? ''}" placeholder="—"></div>
+      <div class="fld"><label>Avg HR</label><input type="text" inputmode="numeric" data-f="hr" data-k="${k}" value="${log.hr ?? ''}"></div>
+      <div class="fld"><label>Pack kg</label><input type="text" inputmode="decimal" autocomplete="off" data-f="packKg" data-k="${k}" value="${dec(log.packKg ?? null)}" placeholder="—"></div>
+    </div>
+    <div class="row"><button class="btn ${log.done ? 'ok' : ''}" data-act="done" data-k="${k}">${log.done ? 'Done ✓' : 'Mark done'}</button></div>${gradeRow(k, log)}${chips(s.rules)}`;
+  }
+  return `<div class="sh"><h2>${esc(s.gym?.title || s.title)}</h2><span class="mins">${s.gym?.minutes ?? s.minutes} min</span></div>${sw}
     <div class="sub">${s.sets} rounds · rest ${s.restSec} s · ${s.addedLoadKg ? `+${dec(s.addedLoadKg)} kg` : 'bodyweight'}</div>
     <ul class="note">${s.exercises.map(e => `<li>${esc(e)}</li>`).join('')}</ul>
     <div class="pips">${Array.from({ length: s.sets }, (_, i) => `<button class="pip ${sets[i] ? 'on' : ''}" data-set="${i}" data-k="${k}">${i + 1}</button>`).join('')}</div>
     <div class="flds"><div class="fld"><label>Added load kg</label><input type="text" inputmode="decimal" autocomplete="off" data-f="addedKg" data-k="${k}" value="${dec(log.addedKg ?? null)}" placeholder="${dec(s.addedLoadKg)}"></div>
     <div class="fld"><label>Avg HR</label><input type="text" inputmode="numeric" data-f="hr" data-k="${k}" value="${log.hr ?? ''}"></div></div>
-    <div class="row"><button class="btn ${log.done ? 'ok' : ''}" data-act="done" data-k="${k}">${log.done ? 'Done ✓' : 'Mark done'}</button></div>${chips(s.rules)}`;
+    <div class="row"><button class="btn ${log.done ? 'ok' : ''}" data-act="done" data-k="${k}">${log.done ? 'Done ✓' : 'Mark done'}</button></div>${gradeRow(k, log)}${chips(s.rules)}`;
 }
 
 function renderEndurance(s, d, log) {
@@ -170,6 +209,7 @@ function renderEndurance(s, d, log) {
   const bike = log.mode === 'bike';
   return `<div class="sh"><h2>${esc(s.title)}</h2><span class="mins">${s.minutes} min</span></div>
     <div class="sub">${esc(zoneText(s.zone, z))}${s.addOn ? ` · + ${esc(s.addOn.title)}` : ''}</div>
+    ${s.terrain ? `<div class="small muted">${esc(s.terrain.text)}${chips(s.terrain.rules)}</div>` : ''}
     ${s.fallback ? `<details><summary>Legs too tired for running?</summary><div class="note">${esc(s.fallback.message)}</div>${chips(s.fallback.rules)}</details>` : ''}
     <div class="flds three">
       <div class="fld"><label>Minutes</label><input type="text" inputmode="numeric" data-f="min" data-k="${k}" value="${log.min ?? ''}" placeholder="${s.minutes}"></div>
@@ -179,7 +219,29 @@ function renderEndurance(s, d, log) {
       <div class="fld"><label>Avg HR</label><input type="text" inputmode="numeric" data-f="hr" data-k="${k}" value="${log.hr ?? ''}"></div>
       <div class="fld"><label>Mode</label><button class="btn small wide" data-act="mode" data-k="${k}">${bike ? 'Bike' : 'On foot'}</button></div>
     </div>
-    <div class="row"><button class="btn ${log.done ? 'ok' : ''}" data-act="done" data-k="${k}">${log.done ? 'Done ✓' : 'Mark done'}</button>${log.min == null && !log.done ? '' : ''}</div>${chips(s.rules)}`;
+    <div class="row"><button class="btn ${log.done ? 'ok' : ''}" data-act="done" data-k="${k}">${log.done ? 'Done ✓' : 'Mark done'}</button></div>${gradeRow(k, log)}${chips(s.rules)}`;
+}
+
+const GRADES = { A: 'Felt great, plenty in reserve', B: 'Good, no problem', C: 'Flat or off', D: 'Couldn\'t finish or cut it short', F: 'Couldn\'t train' };
+function gradeRow(k, log) {
+  return `<div class="grades"><span class="small muted">Grade</span>${Object.entries(GRADES).map(([g, t]) => `<button class="tg ${log.grade === g ? 'sel' : ''}" data-act="grade" data-g="${g}" data-k="${k}" title="${esc(t)}">${g}</button>`).join('')}${chips(['Q1', 'J22'])}</div>
+    ${log.grade ? `<div class="small muted">${log.grade}: ${esc(GRADES[log.grade])}</div>` : ''}`;
+}
+
+function renderTour(s, d, log) {
+  const k = `${d.date}|${s.id}`;
+  const g = tourGrade(log);
+  const me = tourCountsAsMe(log);
+  return `<div class="sh"><h2>Ski tour</h2><span class="mins">${log.min != null ? `${log.min} min` : ''}</span></div>
+    <div class="sub">Counts toward this week's minutes. It replaces the long session if the average HR was in its zone and it lasted as long.</div>
+    <div class="flds three">
+      <div class="fld"><label>Minutes</label><input type="text" inputmode="numeric" data-f="min" data-k="${k}" value="${log.min ?? ''}"></div>
+      <div class="fld"><label>Uphill km</label><input type="text" inputmode="decimal" autocomplete="off" data-f="upKm" data-k="${k}" value="${dec(log.upKm ?? null)}" placeholder="—"></div>
+      <div class="fld"><label>Vertical m</label><input type="text" inputmode="decimal" autocomplete="off" data-f="vert" data-k="${k}" value="${log.vert ?? ''}" placeholder="—"></div>
+      <div class="fld"><label>Avg HR</label><input type="text" inputmode="numeric" data-f="hr" data-k="${k}" value="${log.hr ?? ''}"></div>
+    </div>
+    <div class="row"><button class="btn ${me ? 'ok' : ''}" data-act="tourme" data-k="${k}" data-on="${me ? 1 : 0}">${me ? 'Counts as ME ✓' : 'Count as ME'}</button>
+      <span class="small muted">${g != null ? `Average uphill grade ${Math.round(g * 100)}%${log.me == null ? (me ? ', 20% or more, so pre-ticked' : ', under 20%') : ''}.` : 'Enter uphill km and vertical for the grade.'}</span></div>${chips(['J15', 'M3'])}${gradeRow(k, log)}`;
 }
 
 function renderDayNotes(date) {
@@ -201,6 +263,8 @@ function renderHistory() {
       let what = id;
       if (l.lifts) what = Object.entries(l.lifts).filter(([k]) => !k.startsWith('acc')).map(([k, x]) => `${k} ${x.assistKg != null ? `-${dec(x.assistKg)}` : dec(x.loadKg ?? x.presc?.loadKg)} kg${x.tap ? ` (${TAPS[x.tap].label.toLowerCase()})` : ''}`).join(', ');
       else what = [l.min != null ? `${l.min} min` : (l.done ? 'done' : ''), l.dist != null ? `${dec(l.dist)} km` : '', l.inc != null ? `${dec(l.inc)}%` : '', (l.vert ?? verticalFrom(l.dist, l.inc)) != null ? `${l.vert ?? verticalFrom(l.dist, l.inc)} m↑` : '', l.hr ? `${l.hr} bpm` : '', l.mode === 'bike' ? 'bike' : ''].filter(Boolean).join(' · ');
+      if (id === 'TOUR') what = [l.min != null ? `${l.min} min` : '', l.upKm != null ? `${dec(l.upKm)} km up` : '', l.vert != null ? `${l.vert} m↑` : '', l.hr ? `${l.hr} bpm` : '', tourCountsAsMe(l) ? 'ME' : ''].filter(Boolean).join(' · ');
+      if (l.grade) what += ` · grade ${l.grade}`;
       rows.push(`<tr><td>${shortDate(dt)}</td><td>${esc(l.title || id)}</td><td>${esc(what)}</td></tr>`);
     }
   }
@@ -244,6 +308,14 @@ function renderSetup() {
     <div class="flds">${numIn('availability.morningMin', av.morningMin, 'Morning minutes', 'numeric')}${numIn('availability.afternoonMin', av.afternoonMin, 'Afternoon minutes', 'numeric')}
       <div class="fld"><label>Lifting day 1</label><select data-pin="0">${dayOpts(pin[0])}</select></div><div class="fld"><label>Lifting day 2</label><select data-pin="1">${dayOpts(pin[1])}</select></div>
       <div class="fld"><label>Alternating sets</label><select data-p="availability.pairSets" data-raw="1">${['auto', 'always', 'never'].map(x => `<option ${av.pairSets === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div></div>${chips(['J4', 'J7'])}</div>
+  <div class="card"><h3 style="margin-top:0">Season and race</h3><div class="flds">
+    <div class="fld"><label>Race</label><select data-p="race.mode" data-raw="1">${[['none', 'No race (build basics)'], ['full', 'Full UA (precomp, taper, race)'], ['taper', 'Taper and race week only']].map(([v2, t]) => `<option value="${v2}" ${(p.race?.mode || 'none') === v2 ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+    <div class="fld"><label>Race date</label><input type="date" data-p="race.date" data-raw="1" value="${p.race?.date || ''}"></div>
+    <div class="fld"><label>In season (touring)</label><select data-p="availability.inSeason" data-raw="bool">${[['', 'No'], ['1', 'Yes: legs once a week']].map(([v2, t]) => `<option value="${v2}" ${!!av.inSeason === !!v2 ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+    ${numIn('athlete.baseWeeksBefore', a.baseWeeksBefore, 'Easy base weeks done before this cycle', 'numeric')}</div>
+    <div class="fld" style="margin-top:8px"><label>Outdoor ME steps (workout 1, 2, 3 …): reps x minutes</label><input type="text" id="meSteps" autocomplete="off" value="${esc(stepsText(a.outdoorMeSteps))}"></div>
+    <p class="small muted">Not recovering? Repeat a step, e.g. 2x8, 2x8, 2x10 … Clear the field for the default.${chips(['J19', 'M3'])}</p>
+    <p class="small muted">Rebuild the cycle (below) for changes to take effect.</p>${chips(['J16', 'J17', 'K1', 'K9', 'K10', 'M10'])}</div>
   <div class="card"><h3 style="margin-top:0">You</h3><div class="flds">
     ${numIn('athlete.bodyweightKg', a.bodyweightKg, 'Bodyweight kg')}${numIn('athlete.age', a.age, 'Age', 'numeric')}
     ${numIn('athlete.aetBpm', a.aetBpm, 'AeT bpm (tested)', 'numeric')}${numIn('athlete.ltBpm', a.ltBpm, 'LT bpm (30-min test)', 'numeric')}
@@ -269,6 +341,8 @@ function renderSetup() {
     <p class="small muted">Both 6,5 and 6.5 are always accepted when typing. App v${APP_VERSION}, engine ${planFor(S)?.version || window.__engine?.version || ''}. <span id="swState"></span></p></div>`;
 }
 
+const DEFAULT_STEPS = [[2, 8], [2, 10], [2, 12], [2, 14], [2, 16], [2, 18], [2, 20], [1, 40]];
+const stepsText = st => (st && st.length ? st : DEFAULT_STEPS).map(([r, m]) => `${r}x${m}`).join(', ');
 // ---------- Rules ----------
 function renderRules() {
   const q = (ui.ruleQuery || '').toLowerCase();
@@ -290,15 +364,52 @@ function toast(msg) { const t = document.createElement('div'); t.className = 'to
 
 // ---------- recalibration ----------
 function openRecal() {
-  const props = proposeMaxes(S, today());
-  const names = { squat: 'Back squat', bench: 'Bench press', rdl: 'Romanian deadlift', row: 'Row', pullup: 'Assisted pull-up (assist kg)' };
+  const props = proposeStarts(S, planFor(S), today());
+  const names = { squat: 'Back squat', bench: 'Bench press', rdl: 'Romanian deadlift', row: 'Row', pullup: 'Assisted pull-up' };
+  const feelTxt = { ok: '', light: '<div class="small warn">Rated "Had more": lighter than RPE 7. Consider adding weight.</div>', heavy: '<div class="small warn">Rated harder than RPE 7. Consider lowering it.</div>' };
+  const feelAssist = { ok: '', light: '<div class="small warn">Rated "Had more": easier than RPE 7. Consider less assistance.</div>', heavy: '<div class="small warn">Rated harder than RPE 7. Consider more assistance.</div>' };
   const rows = Object.entries(props).map(([lift, x]) => x.kind === 'assisted'
-    ? `<tr><td>${names[lift] || lift}</td><td>${dec(x.current.assistKg)} kg × ${x.current.reps}</td><td><input type="text" inputmode="decimal" data-recal="${lift}" data-kind="assist" value="${dec(x.proposed.assistKg)}"> × ${x.proposed.reps}</td></tr>`
-    : `<tr><td>${names[lift] || lift}<div class="small muted">${x.n} session${x.n > 1 ? 's' : ''}</div></td><td>${x.current != null ? dec(x.current) : '–'}</td><td><input type="text" inputmode="decimal" data-recal="${lift}" value="${dec(x.proposed)}"></td></tr>`).join('');
-  openSheet(`<h2>New estimated maxes</h2><p class="note">From your last rated build-week sessions (up to 3 per lift). Edit anything before applying. The cycle is rebuilt with the new numbers; sessions you already logged keep what you lifted.</p>
-    ${rows ? `<table><tr><th>Lift</th><th>Now</th><th>New</th></tr>${rows}</table>` : '<p class="muted">No rated build-week sessions yet. Rate lifts with Had more / On target / Grindy / Missed after your sets.</p>'}
-    ${chips(['HA-T2', 'J13', 'J5', 'P11'])}<div class="row">${rows ? '<button class="btn pri" data-act="recal-apply">Apply</button>' : ''}<button class="btn" data-act="close">Cancel</button></div>`);
+    ? `<tr><td>${esc(x.name || names[x.lift] || lift)}<div class="small muted">${shortDate(x.date)}, ${TAPS[x.tap].label.toLowerCase()}</div>${feelAssist[x.feel]}</td><td>${x.currentAssist != null ? dec(x.currentAssist) + ' kg assist' : '–'}</td><td><input type="text" inputmode="decimal" data-recal="${lift}" data-kind="assist" value="${dec(x.startAssistKg)}"><span class="small muted">kg assist</span></td></tr>`
+    : `<tr><td>${esc(x.name || names[x.lift] || lift)}<div class="small muted">${shortDate(x.date)}, ${TAPS[x.tap].label.toLowerCase()}</div>${feelTxt[x.feel]}</td><td>${x.currentStart != null ? dec(x.currentStart) : '–'} kg</td><td><input type="text" inputmode="decimal" data-recal="${lift}" value="${dec(x.startLoad)}"><span class="small muted">kg</span></td></tr>`).join('');
+  openSheet(`<h2>Restart at your RPE 7 loads</h2><p class="note">Strength Made Simple p.29: start each block "with weights that land you in your target rep range at an RPE 7 for the first week". Proposed: the load of your latest set prescribed at RPE 7 for each lift. No max formula. Edit anything, then apply. The cycle is rebuilt so week-1 loads equal these, and logged sessions keep what you lifted.</p>
+    ${rows ? `<table><tr><th>Lift</th><th>Week-1 load now</th><th>New start</th></tr>${rows}</table>` : '<p class="muted">No lifts rated at RPE 7 since the last recalibration. Rate your week-1 (RPE 7) sets with Had more / On target / Grindy / Missed.</p>'}
+    ${chips(['J13', 'R6', 'R7', 'R1', 'HA-T2'])}<div class="row">${rows ? '<button class="btn pri" data-act="recal-apply">Apply</button>' : ''}<button class="btn" data-act="close">Cancel</button></div>`);
   ui.recalProps = props;
+}
+
+// ---------- exercise switching (J14, HA-T8) ----------
+function openSwap(k) {
+  ui.swapKey = k;
+  ui.swapScope = ui.swapScope || 'always';
+  const [date, id, slot] = k.split('|');
+  const log = S.logs[date]?.sessions?.[id];
+  const cur = activeSwap(S, slot, log) || ORIGINAL[slot];
+  const custom = Object.entries(S.profile.customEx || {}).filter(([, c]) => c.slot === slot).map(([cid, c]) => [cid, c.name, c.inc]);
+  const list = [...CATALOG[slot], ...custom].map(([eid, name]) => `<button class="tg ${eid === cur ? 'sel' : ''}" data-swapto="${eid}">${esc(name)}${eid === ORIGINAL[slot] ? ' (plan)' : ''}</button>`).join('');
+  openSheet(`<h2>Swap: ${esc(PATTERNS[slot])}</h2>
+    <p class="note">Sets, reps, RPE and the week's percentage stay the plan's. A new exercise gets its own load: the first time, you find it and it seeds that exercise.</p>
+    <div class="row"><button class="tg ${ui.swapScope === 'today' ? 'sel' : ''}" data-swapscope="today">Just today</button><button class="tg ${ui.swapScope === 'always' ? 'sel' : ''}" data-swapscope="always">From now on</button></div>
+    <div style="margin-top:10px">${list}</div>
+    <h3>Your own exercise</h3><div class="flds"><div class="fld"><label>Name</label><input id="cxName" type="text" placeholder="e.g. Belt squat"></div><div class="fld"><label>Load step kg</label><input id="cxInc" type="text" inputmode="decimal" value="2,5"></div></div>
+    <div class="row"><button class="btn" data-act="swap-custom">Add and swap</button></div>
+    ${chips(['J14', 'HA-T8'])}<button class="btn wide" style="margin-top:12px" data-act="close">Close</button>`);
+}
+
+function doSwap(k, exId) {
+  const [date, id, slot] = k.split('|');
+  const log = sessionLog(S, date, id);
+  const ll = log.lifts?.[slot];
+  if (ll?.sets?.some(Boolean)) { toast('Untick this lift\'s sets first, then swap.'); return; }
+  if (log.lifts) delete log.lifts[slot]; // fresh prescription for the new exercise
+  if (ui.swapScope === 'today') {
+    log.swapToday = { ...log.swapToday, [slot]: exId };
+  } else {
+    S.profile.swaps = { ...S.profile.swaps };
+    if (exId === ORIGINAL[slot]) delete S.profile.swaps[slot]; else S.profile.swaps[slot] = exId;
+    if (log.swapToday) delete log.swapToday[slot];
+  }
+  closeSheet(); commit();
+  toast(`${exerciseInfo(slot, exId, S.profile.customEx)?.name || exId} ${ui.swapScope === 'today' ? 'today' : 'from now on'}.`);
 }
 
 // ---------- events ----------
@@ -320,6 +431,9 @@ document.addEventListener('click', e => {
     S.profile.availability.trainingDays = td.includes(d) ? td.filter(x => x !== d) : [...td, d].sort();
     commit(); return;
   }
+  if (ds.swapopen) return openSwap(ds.swapopen);
+  if (ds.swapscope) { ui.swapScope = ds.swapscope; return openSwap(ui.swapKey); }
+  if (ds.swapto) return doSwap(ui.swapKey, ds.swapto);
   if (ds.set != null) return onSet(ds.k, +ds.set);
   if (ds.tap) return onTap(ds.k, ds.tap);
   if (ds.reps != null) return onReps(ds.k, +ds.reps);
@@ -340,8 +454,9 @@ function liftLog(k) {
   if (lift == null) return { log, s, v };
   log.lifts = log.lifts || {};
   const ll = log.lifts[lift] = log.lifts[lift] || {};
-  const l = s?.lifts?.find(x => x.lift === lift);
-  if (l && !ll.presc) ll.presc = { loadKg: l.loadKg, assistKg: l.assistKg ?? null, reps: l.reps, sets: l.sets, rpe: l.rpe, deload: v.type === 'recovery', week: v.week };
+  const l0 = s?.lifts?.find(x => x.lift === lift);
+  const l = l0 ? effLift(s, l0, log) : null;
+  if (l && !ll.presc) ll.presc = { loadKg: l.loadKg, assistKg: l.assistKg ?? null, reps: l.reps, sets: l.sets, rpe: l.rpe, deload: v.type === 'recovery', week: v.week, exId: l.exId || null };
   return { log, ll, s, v, l };
 }
 
@@ -358,7 +473,16 @@ function onSet(k, i) {
   ll.sets[i] = !ll.sets[i];
   // The load is locked as soon as the first set is ticked: later max changes never rewrite it.
   if (l && ll.sets.some(Boolean)) {
-    if (l.assistKg != null) ll.assistKg = ll.assistKg ?? l.assistKg; else ll.loadKg = ll.loadKg ?? l.loadKg;
+    if (isAssisted(l)) ll.assistKg = ll.assistKg ?? l.assistKg; else ll.loadKg = ll.loadKg ?? l.loadKg;
+    // A swapped exercise with no load yet is seeded from what you lifted (J14).
+    if (l.swapped && l.exId) {
+      const p = S.profile;
+      if (isAssisted(l) && p.exAssist?.[l.exId] == null && ll.assistKg != null) p.exAssist = { ...p.exAssist, [l.exId]: ll.assistKg };
+      if (!isAssisted(l) && p.exMax?.[l.exId] == null && ll.loadKg > 0 && l.pctE1RM) {
+        p.exMax = { ...p.exMax, [l.exId]: Math.round(ll.loadKg / (l.pctE1RM / 100) * 10) / 10 };
+        S.e1rmLog.push({ date: today(), lift: `${l.lift} (${l.name})`, from: null, to: p.exMax[l.exId], why: `seeded from ${ll.loadKg} kg at ${l.pctE1RM}%` });
+      }
+    }
   }
   commit();
 }
@@ -373,6 +497,15 @@ function onReps(k, r) { const { ll } = liftLog(k); ll.tap = 'missed'; ll.repsGot
 async function onAct(act, ds) {
   if (act === 'close') return closeSheet();
   if (act === 'shift') { toggleShift(S, ds.date); commit(); toast(S.shifts[ds.date] ? 'Shift marked. The week is rearranged.' : 'Shift removed.'); return; }
+  if (act === 'tour') {
+    const had = !!S.tours?.[ds.date];
+    if (!toggleTour(S, ds.date)) { toast('Clear the tour\'s numbers first, then remove it.'); return; }
+    commit(); toast(had ? 'Ski tour removed.' : 'Ski tour added. The week is rearranged.'); return;
+  }
+  if (act === 'tourme') { const { log } = liftLog(ds.k); log.me = ds.on !== '1'; commit(); return; }
+  if (act === 'grade') { const { log } = liftLog(ds.k); log.grade = log.grade === ds.g ? null : ds.g; commit(); return; }
+  if (act === 'memode') { const { log } = liftLog(ds.k); log.meMode = ds.mode; commit(); return; }
+  if (act === 'retest-snooze') { S.settings.retestSnoozeUntil = addDays(today(), 14); commit(); return; }
   if (act === 'done') { const { log } = liftLog(ds.k); log.done = !log.done; commit(); return; }
   if (act === 'mode') { const { log } = liftLog(ds.k); log.mode = log.mode === 'bike' ? 'foot' : 'bike'; commit(); return; }
   if (act === 'start') {
@@ -406,13 +539,21 @@ async function onAct(act, ds) {
     const vals = {};
     document.querySelectorAll('[data-recal]').forEach(i => {
       const v = parseDecimal(i.value);
-      if (v == null || Number.isNaN(v)) return;
-      const lift = i.dataset.recal;
-      vals[lift] = i.dataset.kind === 'assist' ? { assistKg: v, reps: ui.recalProps[lift].proposed.reps } : v;
+      if (v == null || Number.isNaN(v) || v < 0) return;
+      const lift = i.dataset.recal, x = ui.recalProps[lift];
+      vals[lift] = x.kind === 'assisted' ? { assistKg: v } : { startLoad: v, pct: x.pct };
     });
-    applyMaxes(S, vals, today());
+    applyStarts(S, vals, today());
     try { rebuildCycle(S); } catch (e) { toast(e.message); }
-    closeSheet(); commit(); toast('Maxes updated, cycle rebuilt.'); return;
+    closeSheet(); commit(); toast('Start loads applied, cycle rebuilt.'); return;
+  }
+  if (act === 'swap-custom') {
+    const name = $('#cxName').value.trim(); const inc = parseDecimal($('#cxInc').value) || 2.5;
+    if (!name) { toast('Type a name first.'); return; }
+    const slot = ui.swapKey.split('|')[2];
+    const cid = 'custom_' + name.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 30);
+    S.profile.customEx = { ...S.profile.customEx, [cid]: { name, inc, slot } };
+    return doSwap(ui.swapKey, cid);
   }
   if (act === 'backup') return backup();
   if (act === 'import-file') return pickFile();
@@ -535,7 +676,20 @@ document.addEventListener('change', e => {
     if (pin.every(x => x == null) || pin.every(x => x != null)) ui.pinDraft = null;
     commit(); return;
   }
-  if (t.dataset.raw) { setPath(S.profile, t.dataset.p, t.value); commit(); return; }
+  if (t.id === 'meSteps') {
+    const st = parseSteps(t.value);
+    t.classList.toggle('bad', st === undefined);
+    if (st === undefined) { toast('Write steps like 2x8, 2x10, 1x40'); return; }
+    S.profile.athlete.outdoorMeSteps = st; t.value = stepsText(st); store.save(S); return;
+  }
+  if (t.dataset.raw) { setPath(S.profile, t.dataset.p, t.dataset.raw === 'bool' ? !!t.value : (t.value || null)); commit(); return; }
+  if (t.dataset.k && t.dataset.k.endsWith('|TOUR')) { store.save(S); render(); return; }   // tour numbers change what it covers (J15)
+  if (t.dataset.p === 'athlete.aetBpm' || t.dataset.p === 'athlete.ltBpm') {
+    // A new test result dates the recheck prompt (J18).
+    const a = S.profile.athlete, d = today();
+    S.thresholds = (S.thresholds || []).filter(x => x.date !== d);
+    S.thresholds.push({ date: d, aet: a.aetBpm ?? null, lt: a.ltBpm ?? null });
+  }
   if (t.dataset.sep) { S.settings.decimalSep = t.value; commit(); return; }
   // Reformat in place (6.5 -> 6,5) without re-rendering, so focus can move to the next field.
   if (t.dataset.p || t.dataset.f || t.dataset.load || t.dataset.recal) {

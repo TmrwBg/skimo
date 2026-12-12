@@ -6,6 +6,7 @@ import { planEndurance } from './endurance.js';
 import { planStrength } from './strength.js';
 import { pickStrengthDays, capacityPerWeek, layoutWeek } from './schedule.js';
 import { DAY_NAMES } from './util.js';
+import { weekTypes } from './phases.js';
 
 /**
  * Build an 8-week plan.
@@ -22,6 +23,10 @@ export function buildPlan(input) {
     throw err;
   }
   const notes = [...warnings];
+  const phases = weekTypes(input);
+  notes.push(...phases.notes);
+  const inSeason = !!avail.inSeason;
+  if (inSeason) notes.push({ message: 'In season: lower-body lifts once a week (2 heavy sets each), upper body twice.', rules: cite('J17', 'K1', 'R3') });
   const strengthFirst = ['strength', 'hypertrophy'].includes(focuses[0].family);
 
   const probe = planStrength({ focuses, athlete });
@@ -41,25 +46,25 @@ export function buildPlan(input) {
 
   const capacityMin = capacityPerWeek(avail, strengthDays);
   const startMin = athlete.currentWeeklyMinutes;
-  const endurance = planEndurance({ startMin, focuses, gate, athlete, capacityMin });
+  const endurance = planEndurance({ startMin, focuses, gate, athlete, capacityMin, weekTypes: phases.weeks });
   const meSetsByWeek = endurance.weeks.map(w => (w.me ? w.me.sets * w.me.exercises.length : 0));
   const liftBudgetMin = avail.liftBudgetMin ?? avail.morningMin;
-  const strength = planStrength({ focuses, athlete, meSetsByWeek, liftBudgetMin, pairMode: avail.pairSets || 'auto' });
+  const strength = planStrength({ focuses, athlete, meSetsByWeek, liftBudgetMin, pairMode: avail.pairSets || 'auto', weekTypes: phases.weeks, inSeason });
 
   const weeks = endurance.weeks.map((ew, i) => {
     const sw = strength.weeks[i];
     const layout = layoutWeek({ avail, strengthDays, strengthSessions: sw.sessions, endWeek: ew, strengthFirst, zones });
     return {
-      week: ew.week, type: ew.type,
+      week: ew.week, type: ew.type, phase: ew.phase, raceDay: ew.race ? ew.race.day : null,
       endurance: { totalMin: ew.totalMin, changePct: ew.changePct, longMin: ew.longMin, z3Pct: ew.z3Pct, z2Policy: ew.z2Policy, rules: ew.rules },
       strength: { muscles: sw.muscles, recalibrate: sw.recalibrate || null, timeWarning: sw.timeWarning || null, rules: sw.rules },
       days: layout.days,
       hardDays: layout.hardDays, longDay: layout.longDay, footDays: layout.footDays,
-      notes: [...ew.notes, ...layout.notes, ...(sw.timeWarning ? [sw.timeWarning] : [])],
+      notes: [...ew.notes, ...layout.notes, ...(sw.timeWarning ? [sw.timeWarning] : []), ...(sw.note ? [sw.note] : [])],
     };
   });
 
-  const plan = { version: '0.5.0', state: endurance.state, input, zones, gate, focuses, strengthDays, strengthScheme: strength.scheme, capacityMin, notes, weeks };
+  const plan = { version: '0.6.0', state: endurance.state, input, zones, gate, focuses, strengthDays, strengthScheme: strength.scheme, capacityMin, notes, weeks, race: phases.race };
   plan.rulesUsed = collectRules(plan);
   return plan;
 }
@@ -87,16 +92,19 @@ export function nextCycleInput(plan, { weeksOff = 0, e1RM, aetBpm, ltBpm } = {})
   const input = JSON.parse(JSON.stringify(plan.input));
   const a = input.athlete;
   const W = plan.weeks;
-  const lastBuild = W[6].endurance.totalMin;
+  const lastBuild = plan.state.lastBuild ?? W[6].endurance.totalMin;
   const avg = W.reduce((s, w) => s + w.endurance.totalMin, 0) / W.length;
   a.currentWeeklyMinutes = weeksOff > 4 ? Math.round(avg * 0.5 / 5) * 5 : lastBuild;
   a.prevZ3Share = plan.state.z3Started ? plan.state.z3Share : 0;
   a.meWorkoutsDone = plan.state.meWorkoutsDone;
   a.prevHillSprintReps = plan.state.hillSprintReps;
+  a.baseWeeksBefore = weeksOff > 4 ? 0 : plan.state.baseWeeks;        // M10
+  a.prevPrecompZ3Weeks = plan.state.precompZ3Weeks || 0;             // K2
+  delete input.startDate;
   const lastMeWeek = [...W].reverse().find(w => w.days.some(d => d.sessions.some(s => s.kind === 'me')));
   a.daysSinceLastMe = lastMeWeek ? (8 - lastMeWeek.week) * 7 + weeksOff * 7 : 0;
   if (e1RM) a.e1RM = { ...a.e1RM, ...e1RM };       // HA-T2: recalibrated from logged RPE
   if (aetBpm) a.aetBpm = aetBpm;                    // T7 retests
   if (ltBpm) a.ltBpm = ltBpm;
-  return { input, rules: cite('J6', 'P1', 'P11', 'M2', 'HA-T2', 'T7') };
+  return { input, rules: cite('J6', 'P1', 'P11', 'M2', 'M10', 'HA-T2', 'T7') };
 }

@@ -1,6 +1,6 @@
 {
   "name": "skimo-pwa",
-  "version": "1.0.0",
+  "version": "1.5.0",
   "private": true,
   "type": "module",
   "description": "Skimo training app: the rules-based uphill hybrid engine as an offline PWA.",

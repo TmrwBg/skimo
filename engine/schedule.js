@@ -37,9 +37,17 @@ export function capacityPerWeek({ trainingDays, morningMin, afternoonMin }, stre
 
 const SPRINT_FIRST = new Set(['hill_sprints', 'z4']);   // X3: top of the spectrum goes first
 
-const withFallback = s => s.footBorne
+// J21: steeper easy and long sessions on the treadmill (E28, E29); recovery sessions flatter (E30).
+const withTerrain = s => {
+  if (!s.footBorne || !['easy', 'long'].includes(s.kind)) return s;
+  const recovery = /^Recovery/.test(s.zone || '');
+  return { ...s, terrain: recovery
+    ? { text: 'Flatter terrain today; treadmill at a gentle incline.', rules: cite('E30', 'J21') }
+    : { text: 'Treadmill at 12-15% incline, slower so your HR stays in the zone. Outdoors: hills like your skin tracks.', rules: cite('E28', 'E29', 'J21') } };
+};
+const withFallback = s0 => { const s = withTerrain(s0); return s.footBorne
   ? { ...s, fallback: { mode: 'bike', message: 'If muscle fatigue makes running or weight-bearing work too much: same zone and duration on the bike. If running hurts, skip running for 3-4 days.', rules: cite('C8', 'HA-T6', 'X7', 'E27') } }
-  : s;
+  : s; };
 
 /**
  * Lay out one week. Returns 7 days with ordered sessions and notes.
@@ -75,6 +83,10 @@ export function layoutWeek({ avail, strengthDays, strengthSessions, endWeek, str
     else days[d].sessions.push(entry);
   }
 
+  // Race day (J16): the race itself, nothing else that day.
+  const raceDay = endWeek.race ? endWeek.race.day : null;
+  if (raceDay != null) days[raceDay].sessions.push({ kind: 'race', id: 'RACE', minutes: 0, title: 'Race day', rules: endWeek.race.rules });
+
   // 3. Long session: furthest from hard days (X2, X4)
   const footDays = new Set();
   let longDay = null;
@@ -99,9 +111,9 @@ export function layoutWeek({ avail, strengthDays, strengthSessions, endWeek, str
   const capLeft = d => morningMin + afternoonMin - days[d].sessions.reduce((a, s) => a + (s.minutes || 0), 0);
   let easyDays = trainingDays.filter(d => d !== longDay && !hardDays.includes(d) && !strengthDays.includes(d));
   easyDays.push(...trainingDays.filter(d => d !== longDay && (hardDays.includes(d) || strengthDays.includes(d)) && !easyDays.includes(d)));
-  easyDays = easyDays.filter(d => capLeft(d) >= MIN_EASY);
+  easyDays = easyDays.filter(d => capLeft(d) >= MIN_EASY && d !== raceDay);
   const maxFoot = strengthFirst ? 4 : 7;                                 // HA-T5 when strength is focus 1
-  const slots = Math.max(1, Math.min(easyDays.length, Math.ceil(easy / 45)));
+  const slots = Math.max(1, Math.min(easyDays.length, Math.ceil(easy / (endWeek.easySessionMin || 45))));
   const chosen = easyDays.slice(0, slots);
   let pickupsPlaced = false;
   for (const d of chosen) {
@@ -111,11 +123,11 @@ export function layoutWeek({ avail, strengthDays, strengthSessions, endWeek, str
     if (minutes < MIN_EASY) continue;
     const dayAfterHard = hardDays.some(h => fwdGap(h, d) === 1);
     const asBike = strengthFirst && !footDays.has(d) && footDays.size >= maxFoot;
-    const zone = dayAfterHard ? 'Recovery-Z1' : (endWeek.z2Policy.z2MaxPct >= 100 ? 'Z2' : 'Z1');
+    const zone = endWeek.easyZone || (dayAfterHard ? 'Recovery-Z1' : (endWeek.z2Policy.z2MaxPct >= 100 ? 'Z2' : 'Z1'));
     const s = {
       kind: 'easy', footBorne: !asBike, minutes, zone,
       title: `${asBike ? 'Easy bike' : 'Easy run/hike'} ${minutes} min ${zone}`,
-      rules: cite('E1', 'E2', 'E20', 'E23', ...(asBike ? ['HA-T5', 'HA-T6', 'C8'] : ['E24']), ...(dayAfterHard ? ['Z3', 'X1'] : [])),
+      rules: cite('E1', 'E2', 'E20', 'E23', ...(endWeek.easyZone ? ['K9', 'K10'] : []), ...(asBike ? ['HA-T5', 'HA-T6', 'C8'] : ['E24']), ...(dayAfterHard ? ['Z3', 'X1'] : [])),
     };
     if (!pickupsPlaced && endWeek.pickups && !dayAfterHard && !asBike) { s.addOn = endWeek.pickups; pickupsPlaced = true; }
     days[d].sessions.push(withFallback(s));

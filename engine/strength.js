@@ -1,7 +1,7 @@
 import { cite } from './rules.js';
 import { round } from './util.js';
 import { familyWeight } from './focuses.js';
-import { WEEK_TYPES } from './endurance.js';
+import { WEEK_TYPES } from './phases.js';
 import { fitSession } from './sessiontime.js';
 
 // RP landmarks (sets/week). Ranges from H6, back from H8-H10.
@@ -35,6 +35,11 @@ export const SESSIONS = {
       { lift: 'bench', name: 'Bench press', muscles: ['chest', 'triceps'] },
       { lift: 'row', name: 'Barbell row', muscles: ['back', 'biceps'] }],
 };
+const L = Object.fromEntries([...SESSIONS.A, ...SESSIONS.B].map(m => [m.lift, m]));
+// J17 in season: both lower-body lifts in one session a week; upper body stays twice a week.
+export const SESSIONS_IN_SEASON = { A: [L.squat, L.rdl, L.bench], B: [L.bench, L.pullup, L.row] };
+// K1 precompetition: one whole-body session a week.
+export const SESSION_PRECOMP = { A: [L.squat, L.rdl, L.bench, L.pullup] };
 
 // SMS max strength, same phase both mesocycles (C7). Beginners cap RPE at 9 (R18).
 const MAX_WEEKS = [
@@ -55,7 +60,7 @@ const loadFor = (e1rm, pct, step = 2.5) => (e1rm ? round(e1rm * pct, step) : nul
  * Strength and hypertrophy prescription for each of the 8 weeks.
  * meCreditByWeek: G3 credit (sets) toward quads/glutes from ME work.
  */
-export function planStrength({ focuses, athlete, meSetsByWeek = [], liftBudgetMin = 60, pairMode = 'auto' }) {
+export function planStrength({ focuses, athlete, meSetsByWeek = [], liftBudgetMin = 60, pairMode = 'auto', weekTypes = WEEK_TYPES.map(type => ({ type, phase: 'base' })), inSeason = false }) {
   const ids = new Set(focuses.map(f => f.id));
   const first = focuses[0];
   const strengthF = focuses.find(f => f.family === 'strength');
@@ -84,20 +89,31 @@ export function planStrength({ focuses, athlete, meSetsByWeek = [], liftBudgetMi
 
   const weeks = [];
   let mesoWeek = 0;
-  WEEK_TYPES.forEach((type, i) => {
+  weekTypes.forEach(({ type, phase }, i) => {
     const wk = { week: i + 1, type, sessions: [], muscles: {}, rules: [...schemeRules, ...sessionRules] };
+    if (type === 'taper' || type === 'race') {
+      wk.rules = type === 'race' ? cite('K5') : cite('K9');
+      wk.note = { message: type === 'race' ? 'Race week: no strength.' : 'Taper week: one core strength workout, no heavy lifting.', rules: wk.rules };
+      mesoWeek = 0;
+      weeks.push(wk);
+      return;
+    }
     const deload = type === 'recovery';
+    const precomp = phase === 'precomp';
+    const table0 = precomp ? SESSION_PRECOMP : inSeason ? SESSIONS_IN_SEASON : SESSIONS;
+    if (precomp) wk.rules = [...wk.rules, ...cite('K1')];
+    if (inSeason) wk.rules = [...wk.rules, ...cite('J17')];
     if (!deload) mesoWeek += 1;                                       // H1: each mesocycle restarts at MEV
     const idx = deload ? 2 : mesoWeek - 1;
     const table = scheme === 'max' ? MAX_WEEKS : GENERAL_WEEKS;
     const p = table[idx];
 
     // Main lifts
-    const sessionKeys = sessionsPerWeek === 1 ? ['A'] : ['A', 'B'];
+    const sessionKeys = sessionsPerWeek === 1 || precomp ? ['A'] : ['A', 'B'];
     sessionKeys.forEach((key, sIdx) => {
       const deloadPct = sIdx === 0 ? 0.70 : 0.50;                     // R12: first half 70%, second half 50%
-      const lifts = SESSIONS[key].map(m => {
-        const sets = setsPerLift[idx];
+      const lifts = table0[key].map(m => {
+        const sets = inSeason && m.lower && !deload ? 2 : setsPerLift[idx];   // J17, R3 minimum
         const pct = deload ? p.pct * deloadPct : p.pct;
         const assisted = athlete.assisted && athlete.assisted[m.lift];
         if (assisted) {
@@ -117,10 +133,10 @@ export function planStrength({ focuses, athlete, meSetsByWeek = [], liftBudgetMi
           name: m.name, lift: m.lift, lower: !!m.lower, muscles: m.muscles,
           sets, reps: p.reps, pctE1RM: Math.round(pct * 1000) / 10,
           loadKg: loadFor(e1[m.lift], pct), rpe: deload ? null : p.rpe,
-          rules: deload ? cite('R12', 'C5', 'R14') : schemeRules,
+          rules: deload ? cite('R12', 'C5', 'R14') : [...schemeRules, ...(inSeason && m.lower ? cite('J17', 'K1') : [])],
         };
       });
-      wk.sessions.push({ key, kind: 'strength', heavyLower: !deload, lifts, rules: cite('X3', 'R22', 'R23') });
+      wk.sessions.push({ key, kind: 'strength', heavyLower: !deload && lifts.some(l => l.lower), lifts, rules: cite('X3', 'R22', 'R23', ...(inSeason ? ['J17'] : []), ...(precomp ? ['K1'] : [])) });
     });
 
     // Weekly set count per muscle from main lifts (R3: sets count across exercises of a pattern)

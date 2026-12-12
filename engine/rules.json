@@ -1322,9 +1322,177 @@
  {
   "id": "J13",
   "area": "decision",
-  "rule": "Logged lifts are rated with one tap (had more / on target / grindy / missed + reps). At the HA-T2 recalibration points (week 5, cycle end) or on request, the app proposes new maxes as the mean of the last up to 3 rated build-week sessions, using e1RM = load x (1 + (reps + RIR)/30) with RIR = 10 - prescribed RPE (+2 had more, -1 grindy, 0 missed). Sessions before a break of more than 4 weeks are ignored; 'had more' never lowers a max; deload sessions never count. The formula is skimo-app v2's estimate, not from a source. The athlete confirms before anything changes.",
+  "rule": "Recalibration uses SMS p.29, no max formula: at week 5, cycle end or on request, each lift's next block starts from the load of its latest set prescribed at RPE 7 that was rated On target (Had more / Grindy / Missed are shown flagged for the athlete to adjust). The estimated max is set to start load / week-1 percentage so the engine's week 1 prescribes that load (R1). Assisted lifts re-anchor on the logged assistance (J5). Deloads never count. The athlete confirms before anything changes. Replaces the v2 Epley-style estimate, which no source backs (HA p.136 advises against max calculators).",
   "source": "John",
-  "quote": "ok, go with recommended solution",
-  "where": "John, thread decision 10 Dec 2026 17:11 (e1RM card: recalibrate at weeks 5 and 9, plus restart-from-week and recalibrate-now)"
+  "quote": "Chose \"SMS: restart at your RPE 7 load\" on the card \"How should the app recalibrate your maxes, now that the formula has no source?\"",
+  "where": "John, thread decision 10 Dec 2026 17:58"
+ },
+ {
+  "id": "HA-T8",
+  "area": "strength",
+  "rule": "Main lifts can be swapped for other basic lifts of the same movement as long as the week's heavy-to-light order holds.",
+  "source": "HA",
+  "quote": "Please note that nearly any basic lifts can be substituted here, as long as the general “higher intensity early in the week and lower intensity later in the week” concept is maintained.",
+  "where": "The Hybrid Athlete p.199"
+ },
+ {
+  "id": "J14",
+  "area": "decision",
+  "rule": "Exercise switching as in skimo-app v2: any main lift can be swapped for another exercise of the same movement (or a custom one), for today only or from now on. Sets, reps, RPE and week percentages stay the engine's. A swapped exercise has its own load: with no known load, you find your RPE 7 load, and recalibration (J13) sets its start load from it. Swapping back restores the original lift and its max.",
+  "source": "John",
+  "quote": "i must admit i am missingn the functionality to switch exercises as it was possible in the original app, you think you could add such?",
+  "where": "John, thread request 10 Dec 2026 20:50"
+ },
+ {
+  "id": "M10",
+  "area": "me",
+  "rule": "ME starts after at least four weeks of only Z1-2 base, runs once a week for eight weeks, and is dropped when Z3/Z4 starts.",
+  "source": "UA",
+  "quote": "Add these workouts after at least four weeks of only Zones 1 and 2 base training. Use them one time per week for eight weeks. The Zones 3 and 4 intensity later will maintain the muscular endurance you build.",
+  "where": "UA book, Ch.13, Notes on Adding More Intensity"
+ },
+ {
+  "id": "M11",
+  "area": "me",
+  "rule": "Without steep (20%+) terrain, outdoor ME uses a small pack of 10-15% bodyweight on less steep ground, treadmill or stairs.",
+  "source": "UA",
+  "quote": "It can also be used by those who do not have access to steep hills. Don't discount the usefulness of the fire stairs in tall buildings for this type of workout.",
+  "where": "UA book, Ch.8, Outdoor ME workout (weighted pack)"
+ },
+ {
+  "id": "M12",
+  "area": "me",
+  "rule": "The ME progression does not have to run its full eight workouts to give its benefit.",
+  "source": "UA",
+  "quote": "You do not need to go through the full eight workout progressions to get the benefits.",
+  "where": "UA book, Ch.8, Gym ME workout"
+ },
+ {
+  "id": "K9",
+  "area": "race",
+  "rule": "Taper week: one core strength workout; long session about 50% of the week; all but two sessions in the recovery zone; quick-tempo pick-ups for skimo racers.",
+  "source": "UA",
+  "quote": "Aim for a long run or ski of around 50 percent of your overall weekly distance/vertical.",
+  "where": "UA book, Ch.11, T (Taper) week"
+ },
+ {
+  "id": "K10",
+  "area": "race",
+  "rule": "Race week: recovery zone only, on no more than four days; two of them get 3-4 accelerations of 30 s with 3 min easy between.",
+  "source": "UA",
+  "quote": "Do only Recovery Zone this week. No more than four days, just to keep the legs loose.",
+  "where": "UA book, Ch.11, G (Goal) week"
+ },
+ {
+  "id": "J15",
+  "area": "john",
+  "rule": "Ski tours: add one on any day, ahead or afterwards. It counts toward the week's minutes. It replaces the long session when its average HR was in the long session's zone and it lasted at least as long. It counts as the week's ME when ticked; the tick is pre-set at an average uphill grade of 20% or more (vertical over the uphill distance you enter; downhill is ignored). The day after a tour has no hard session and no heavy leg lifting.",
+  "source": "John",
+  "quote": "agree, change based on avg HR (it has to fall into the zone i was inteded to train at), agree on ME session with cutoff value too, agree about the day after",
+  "where": "John, thread decisions 12 Dec 2026"
+ },
+ {
+  "id": "J16",
+  "area": "john",
+  "rule": "Race date switch: No race (base building), Full UA (precompetition in the last 8 weeks, taper, race week) or Taper and race week only.",
+  "source": "John",
+  "quote": "perfect, add also just taper and race week, to skip 8w precomp",
+  "where": "John, thread decision 12 Dec 2026"
+ },
+ {
+  "id": "J17",
+  "area": "john",
+  "rule": "In season (touring): lower-body lifts once a week, heavy, 2 sets each (K1, R3 minimum); upper-body lifts stay twice a week.",
+  "source": "John",
+  "quote": "count that for lower body lifts",
+  "where": "John, thread decision 12 Dec 2026"
+ },
+ {
+  "id": "J18",
+  "area": "john",
+  "rule": "No tests are scheduled. The app prompts an AeT/LT recheck when the last logged test is more than 60 days old.",
+  "source": "John",
+  "quote": "overkill, ask after 2 months or leave to user to chcek, prompt only to check",
+  "where": "John, thread decision 12 Dec 2026"
+ },
+ {
+  "id": "J19",
+  "area": "john",
+  "rule": "ME defaults to the outdoor uphill version; the gym workout is the fallback, chosen per session with an Outdoor / Gym switch. Uphill work steps from 2x8 min to 40 min over eight workouts (engine estimate between UA's start and end points). You can edit the steps in Setup, e.g. to repeat a step if you are not recovering.",
+  "source": "John",
+  "quote": "agreed, how do tecord fallback session?",
+  "where": "John, thread decisions 12 Dec 2026; default steps are the engine's estimate"
+ },
+ {
+  "id": "J20",
+  "area": "john",
+  "rule": "Taper week volume is 60% of the last build week (top of the UA recovery-week range); race week is three 30-min recovery sessions plus the race (engine estimates; UA gives no number).",
+  "source": "John",
+  "quote": "perfect, add also just taper and race week",
+  "where": "Engine estimate, accepted by John 12 Dec 2026"
+ },
+ {
+  "id": "E28",
+  "area": "endurance",
+  "rule": "Train on hills similar to your goal terrain.",
+  "source": "UA",
+  "quote": "For best results, pick your goals according to what you have available to train on, and then train on hills similar to the goal race.",
+  "where": "UA book, Ch.11, Vertical"
+ },
+ {
+  "id": "E29",
+  "area": "endurance",
+  "rule": "Base weeks accumulate time, distance and vertical in Zones 1-2.",
+  "source": "UA",
+  "quote": "The accumulation of time, distance, and vertical in the aerobic base intensity, Zones 1 and 2, is the aim.",
+  "where": "UA book, Ch.11, B (Base) week"
+ },
+ {
+  "id": "E30",
+  "area": "endurance",
+  "rule": "Recovery workouts use less steep terrain.",
+  "source": "UA",
+  "quote": "Terrain should be less steep.",
+  "where": "UA book, Ch.11, I/R/S weeks, Recovery workouts"
+ },
+ {
+  "id": "Q1",
+  "area": "monitoring",
+  "rule": "Grade every workout by how you felt: A = felt like Superman, plenty in reserve; B = good workout, completed with no problem; C = did it but felt flat or off; D = could not finish or had to reduce it; F = could not train (fatigue or illness).",
+  "source": "UA",
+  "quote": "A useful and simple tool we often use for monitoring training progress is to give each workout a letter grade based on how you feel during the workout and record this value in your log.",
+  "where": "UA book, Ch.4, Grading Your Workouts"
+ },
+ {
+  "id": "Q2",
+  "area": "monitoring",
+  "rule": "More than two Cs in a row, or a C and a D within one week: stop and assess; you are not absorbing the training (load too high or recovery too short).",
+  "source": "UA",
+  "quote": "A good rule of thumb is that if you have more than two Cs in a row, or a C and D within one week, you need to stop and assess what is going on.",
+  "where": "UA book, Ch.4, Grading Your Workouts"
+ },
+ {
+  "id": "J21",
+  "area": "john",
+  "rule": "Easy and long sessions on the treadmill go at 12-15% incline (15% is your treadmill's maximum), slower so the HR stays in the session's zone; recovery-zone sessions stay flatter (E30). The direction is UA's (E28, E29); the numbers are yours.",
+  "source": "John",
+  "quote": "find source and cite",
+  "where": "John, thread decision 12 Dec 2026, from UA Ch.11"
+ },
+ {
+  "id": "J22",
+  "area": "john",
+  "rule": "Grade endurance sessions, tours and ME A-F (Q1) by how your legs felt and your watch data. Grades are notes only and never change the plan (as J12); the app flags UA's warning pattern (Q2).",
+  "source": "John",
+  "quote": "implement, put expalnation into rules",
+  "where": "John, thread decision 12 Dec 2026"
+ },
+ {
+  "id": "J23",
+  "area": "john",
+  "rule": "ME keeps running past UA's eight-week block until the Z3 gate opens (an LT test with a spread of 10% or less, or precompetition with an LT). The gym version follows UA's longer-term table to workout 12 and then repeats it; the outdoor version repeats its last step.",
+  "source": "John",
+  "quote": "let the ME run until the z3 gate opens",
+  "where": "John, thread decision 12 Dec 2026; gym workouts 9-12 from UA Ch.8 (M1b)"
  }
 ]

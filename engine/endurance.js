@@ -2,7 +2,8 @@ import { cite } from './rules.js';
 import { round } from './util.js';
 import { familyWeight } from './focuses.js';
 
-export const WEEK_TYPES = ['build', 'build', 'build', 'recovery', 'build', 'build', 'build', 'recovery']; // D1, P5
+import { WEEK_TYPES } from './phases.js';
+export { WEEK_TYPES };
 
 // UA gym ME progression (M1, M1b). Index = workout number - 1.
 export const ME_TABLE = [
@@ -28,11 +29,28 @@ export function meWorkout(number, bodyweightKg) {
   };
 }
 
+// Outdoor ME (M3, M11), stepped from UA's start (2 x 8-10 min) to its end point (40 min) over eight workouts (J19).
+export const OUTDOOR_ME = [[2, 8], [2, 10], [2, 12], [2, 14], [2, 16], [2, 18], [2, 20], [1, 40]];
+// steps: your own list from Setup (J19), e.g. [[2, 8], [2, 8], [2, 10], ...]; the last step repeats if it is short.
+export function outdoorMe(number, bodyweightKg, steps) {
+  const table = Array.isArray(steps) && steps.length && steps.every(x => Array.isArray(x) && x[0] >= 1 && x[1] >= 1) ? steps : OUTDOOR_ME;
+  const n = Math.max(number, 1);
+  const [reps, min] = table[Math.min(n, table.length) - 1];
+  const packLo = Math.round(bodyweightKg * 0.10 * 2) / 2, packHi = Math.round(bodyweightKg * 0.15 * 2) / 2;
+  return {
+    number: n, reps, repMin: min, workMin: reps * min, packKg: [packLo, packHi],
+    minutes: 15 + reps * min + (reps - 1) * 5 + 10,
+    text: `${reps > 1 ? `${reps} x ${min} min` : `${min} min`} steady uphill with a low-level leg burn${reps > 1 ? ', 5 min moving recovery between' : ''}. ` +
+      `Warm up 15 min, last 2-3 min harder. On a 20-50% hill: no pack needed. On less steep ground or the treadmill at 15%: pack ${packLo}-${packHi} kg (10-15% bodyweight).`,
+    rules: cite('M3', 'M11', 'J19'),
+  };
+}
+
 /**
  * Weekly endurance targets for the 8-week cycle.
  * Volume in minutes; ME and lifting are not part of aerobic volume.
  */
-export function planEndurance({ startMin, focuses, gate, athlete, capacityMin }) {
+export function planEndurance({ startMin, focuses, gate, athlete, capacityMin, weekTypes = WEEK_TYPES.map(type => ({ type, phase: 'base' })) }) {
   const wE = familyWeight(focuses, 'endurance');
   const ids = new Set(focuses.map(f => f.id));
   const hold = wE === 0;                               // no endurance focus: hold volume
@@ -49,9 +67,57 @@ export function planEndurance({ startMin, focuses, gate, athlete, capacityMin })
   let meNo = (athlete.meWorkoutsDone || 0);
   if (meNo > 0 && (athlete.daysSinceLastMe ?? 0) > 12) meNo -= 1;   // M2: repeat previous
   let sprintReps = athlete.prevHillSprintReps || 6;
+  let baseWeeks = athlete.baseWeeksBefore || 0;                      // M10: weeks of Z1-2 base before this cycle
+  let precompZ3Weeks = athlete.prevPrecompZ3Weeks || 0;               // K2
+  let lastZ3Min = 0;
+  const types = weekTypes.map(t => t.type);
 
-  WEEK_TYPES.forEach((type, i) => {
-    const w = { week: i + 1, type, rules: cite('D1', 'P5'), notes: [] };
+  weekTypes.forEach(({ type, phase, raceDay }, i) => {
+    const w = { week: i + 1, type, phase, rules: cite('D1', 'P5'), notes: [] };
+    // K1 / E7: in precompetition one Z3 session a week starts once the LT is known, even with ADS.
+    if (phase === 'precomp' && type === 'build' && !z3Started && !hold) {
+      if (athlete.ltBpm) {
+        z3Started = true; z3Share = Math.max(z3Share, 0.05);
+        w.notes.push({ message: 'Precompetition: one Z3 session a week replaces Z2 work.', rules: cite('K1', 'E7', 'E9') });
+      } else {
+        w.notes.push({ message: 'Precompetition: one Z3 session a week would start here, but Z3 needs your LT. Do the 30-min uphill LT test.', rules: cite('K1', 'T1', 'J2') });
+      }
+    }
+    if (type === 'taper' || type === 'race') {
+      consecutive = 0;
+      w.intensity = [];
+      w.me = null;
+      w.strengthFirst = strengthFirst;
+      if (type === 'taper') {
+        w.totalMin = round(lastBuild * 0.6, 5);                        // J20
+        w.longMin = round(w.totalMin * 0.5, 5);                         // K9
+        w.longRules = cite('K9', 'J20');
+        w.rules.push(...cite('K4', 'K9', 'J20'));
+        if (z3Started && lastZ3Min > 0) {
+          const work = round(lastZ3Min * 0.7, 1);                       // K4: intensity down ~30%
+          w.intensity.push({ kind: 'z3', hard: true, footBorne: true, title: 'Short sharpening intervals, long rests', workMin: work, minutes: work + 20, rules: cite('K4', 'E15') });
+          lastZ3Min = work;
+        }
+        w.pickups = { title: 'A few quick-tempo pick-ups inside one easy session', rules: cite('K9') };
+        w.easyZone = 'Recovery';
+        w.notes.push({ message: 'Taper week: one core strength workout, no heavy lifting; easy sessions in the recovery zone.', rules: cite('K9') });
+      } else {
+        w.totalMin = 90;                                                 // J20: 3 x 30 min + the race
+        w.longMin = 0;
+        w.longRules = cite('K10', 'J20');
+        w.rules.push(...cite('K5', 'K10', 'J20'));
+        w.easyZone = 'Recovery';
+        w.easySessionMin = 30;
+        w.pickups = { title: '3-4 accelerations of 30 s to a fun, fast pace, 3 min easy between (in two of this week\'s sessions)', rules: cite('K10') };
+        w.race = { day: raceDay, rules: cite('J16', 'K5', 'K10') };
+        w.notes.push({ message: 'Race week: no strength, recovery zone only, rest and stay loose.', rules: cite('K5', 'K10') });
+      }
+      w.changePct = Math.round((w.totalMin / (weeks[i - 1]?.totalMin || startMin) - 1) * 1000) / 10;
+      w.z3Pct = 0;
+      w.z2Policy = { message: 'Recovery zone this week.', z2MaxPct: 0, rules: cite('K9', 'K10') };
+      weeks.push(w);
+      return;
+    }
     if (type === 'build') {
       let total;
       let increased = false;
@@ -89,7 +155,7 @@ export function planEndurance({ startMin, focuses, gate, athlete, capacityMin })
       if (increased && total <= lastBuild) { total = lastBuild; increased = false; }
       consecutive = increased ? consecutive + 1 : consecutive;
       w.totalMin = total;
-      w.changePct = Math.round((total / (i === 0 ? startMin : (WEEK_TYPES[i - 1] === 'recovery' ? lastBuild : weeks[i - 1].totalMin)) - 1) * 1000) / 10;
+      w.changePct = Math.round((total / (i === 0 ? startMin : (types[i - 1] !== 'build' ? lastBuild : weeks[i - 1].totalMin)) - 1) * 1000) / 10;
       w.rules.push(...cite('P1', 'P2', 'G1-2'));
       lastBuild = total;
       w.longMin = round(total * 0.35, 5);                 // P9: 30-40%
@@ -129,6 +195,14 @@ export function planEndurance({ startMin, focuses, gate, athlete, capacityMin })
         });
       }
       w.z3Pct = Math.round(share * 1000) / 10;
+      lastZ3Min = z3Min;
+      if (phase === 'precomp' && type === 'build') {
+        precompZ3Weeks += 1;
+        // K2: after 4 weeks of Z3, one short Z4 session (30/30s) a week, 72 h from the Z3 session (E15).
+        if (precompZ3Weeks > 4 && !w.intensity.some(x => x.kind === 'z4') && gate.maxIntensitySessions >= 1) {
+          w.intensity.push({ kind: 'z4', hard: true, footBorne: true, title: 'Z4 30/30s: 2 x 6 min', workMin: 12, minutes: 32, rules: cite('K2', 'E13', 'E14', 'E15') });
+        }
+      }
     } else {
       w.z3Pct = 0;
       // One higher-intensity session allowed while the gate is closed (E6).
@@ -150,17 +224,26 @@ export function planEndurance({ startMin, focuses, gate, athlete, capacityMin })
     w.me = null;
     if (hasME) {
       if (z3Started) {
-        w.notes.push({ message: 'Z3/Z4 has started, so skimo racers drop leg ME.', rules: cite('M7', 'C11') });
+        w.notes.push({ message: 'Z3/Z4 has started, so skimo racers drop leg ME.', rules: cite('M7', 'M10', 'C11') });
       } else if (type === 'recovery') {
         w.notes.push({ message: 'Recovery week: ME dropped.', rules: cite('P8') });
+      } else if (baseWeeks < 4) {
+        w.notes.push({ message: `ME starts after 4 weeks of easy base (${baseWeeks} done so far).`, rules: cite('M10') });
       } else {
+        if (meNo === 8) w.notes.push({ message: "UA's 8-workout ME block is done. ME continues until the Z3 gate opens; the gym version follows UA's longer-term workouts 9-12.", rules: cite('M10', 'M1b', 'J23') });
         meNo += 1;
-        w.me = { ...meWorkout(meNo, athlete.bodyweightKg), hard: true, footBorne: false, kind: 'me', title: `Gym ME workout ${Math.min(meNo, 12)}` };
-        w.me.rules = [...w.me.rules, ...cite('M4', 'M5', 'M6', 'C11')];
+        const gym = meWorkout(meNo, athlete.bodyweightKg);
+        const out = outdoorMe(meNo, athlete.bodyweightKg, athlete.outdoorMeSteps);
+        w.me = {
+          ...gym, kind: 'me', hard: true, footBorne: false, mode: 'outdoor', minutes: out.minutes,
+          title: meNo <= 8 ? `ME workout ${meNo} of 8` : `ME workout ${meNo}`, outdoor: out, gym: { ...gym, title: `Gym ME workout ${gym.number}` },
+          rules: [...out.rules, ...gym.rules, ...cite('M4', 'M5', 'M6', 'M10', 'C11'), ...(meNo > 8 ? cite('J23') : [])],
+        };
       }
     }
+    if (type === 'build' || type === 'recovery') baseWeeks += z3Started ? 0 : 1;
     w.strengthFirst = strengthFirst;
     weeks.push(w);
   });
-  return { weeks, weight: wE, state: { z3Share, meWorkoutsDone: meNo, hillSprintReps: sprintReps, z3Started }, rules: cite('P1', 'P6', 'P9', 'G1-2') };
+  return { weeks, weight: wE, state: { z3Share, meWorkoutsDone: meNo, hillSprintReps: sprintReps, z3Started, lastBuild, baseWeeks, precompZ3Weeks }, rules: cite('P1', 'P6', 'P9', 'G1-2') };
 }

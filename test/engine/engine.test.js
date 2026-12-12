@@ -231,7 +231,10 @@ test('J6: next cycle continues volume, ME number and resets after a long break (
   assert.equal(allSessions(p2.weeks[0]).find(s => s.kind === 'me').number, 7);
   const afterBreak = nextCycleInput(plan, { weeksOff: 6 }).input;
   assert.ok(afterBreak.athlete.currentWeeklyMinutes < plan.weeks[6].endurance.totalMin * 0.6);
-  assert.equal(buildPlan(afterBreak).weeks[0].days.flatMap(d => d.sessions).find(s => s.kind === 'me').number, 6); // M2 repeat
+  // M10: after a long break the base restarts, so ME waits 4 weeks; M2 then repeats the last workout
+  const ab = buildPlan(afterBreak);
+  assert.ok(!allSessions(ab.weeks[0]).some(s => s.kind === 'me'));
+  assert.equal(allSessions(ab.weeks[4]).find(s => s.kind === 'me').number, 6);
 });
 
 test('J4: pinned Mon/Thu lifting days are honoured; invalid pins fall back', () => {
@@ -282,4 +285,84 @@ test('J7: hypertrophy plan in 60 min switches to alternating sets', () => {
   const s = allSessions(plan.weeks[2]).filter(x => x.kind === 'strength');
   assert.ok(s.some(x => x.paired));
   for (const x of s) assert.ok(x.minutes <= 60);
+});
+
+test('M10: ME waits for 4 base weeks, then runs 8 workouts and stops; outdoor is the default (J19)', () => {
+  const fresh = buildPlan(withInput(j => { j.athlete.baseWeeksBefore = 0; }));
+  const me = fresh.weeks.map(w => allSessions(w).filter(s => s.kind === 'me').map(s => s.number));
+  assert.deepEqual(me, [[], [], [], [], [1], [2], [3], []]);
+  assert.ok(fresh.weeks[0].notes.some(n => n.rules.includes('M10')));
+  const late = buildPlan(withInput(j => { j.athlete.meWorkoutsDone = 6; }));
+  const nums = late.weeks.map(w => allSessions(w).filter(s => s.kind === 'me').map(s => s.number));
+  assert.deepEqual(nums, [[7], [8], [9], [], [10], [11], [12], []]);   // J23: on until the Z3 gate opens
+  assert.ok(late.weeks[2].notes.some(n => n.rules.includes('J23')));
+  const w9 = allSessions(late.weeks[2]).find(x => x.kind === 'me');
+  assert.equal(w9.gym.number, 9);
+  assert.equal(w9.outdoor.workMin, 40);
+  const later = buildPlan(withInput(j => { j.athlete.meWorkoutsDone = 14; }));
+  assert.equal(allSessions(later.weeks[0]).find(x => x.kind === 'me').gym.number, 12);   // repeats 12
+  const s = allSessions(buildPlan(john()).weeks[0]).find(x => x.kind === 'me');
+  assert.equal(s.mode, 'outdoor');
+  assert.equal(s.outdoor.workMin, 16);
+  assert.deepEqual(s.outdoor.packKg, [8.5, 12.5]);
+  assert.equal(s.gym.number, 1);
+  assert.ok(s.rules.includes('M3') && s.rules.includes('J19'));
+});
+
+test('J16: race switch: taper-only puts taper and race week before the date, then a recovery week', () => {
+  const p = buildPlan(withInput(j => { j.startDate = '2026-12-14'; j.race = { mode: 'taper', date: '2027-01-23' }; }));
+  assert.deepEqual(p.weeks.map(w => w.type), ['build', 'build', 'build', 'recovery', 'taper', 'race', 'recovery', 'recovery']);
+  assert.ok(p.weeks.every(w => w.phase !== 'precomp'));
+  const race = p.weeks[5];
+  assert.equal(race.raceDay, 5);
+  const ss = allSessions(race);
+  assert.ok(ss.some(s => s.kind === 'race' && s.day === 5));
+  assert.ok(!ss.some(s => s.kind === 'strength' || s.kind === 'me' || s.kind === 'long'));
+  assert.ok(ss.filter(s => s.kind === 'easy').every(s => s.zone === 'Recovery'));
+  assert.equal(race.endurance.totalMin, 90);
+  const taper = p.weeks[4];
+  assert.equal(taper.endurance.totalMin, Math.round(p.weeks[2].endurance.totalMin * 0.6 / 5) * 5);
+  assert.ok(!allSessions(taper).some(s => s.kind === 'strength'));
+  assert.ok(taper.notes.some(n => n.rules.includes('K9')));
+});
+
+test('J16: full UA marks the 8 weeks before the taper as precompetition with one lifting session (K1)', () => {
+  const p = buildPlan(withInput(j => { j.startDate = '2026-12-14'; j.race = { mode: 'full', date: '2027-02-27' }; }));
+  // race week index 10: taper 9, precomp weeks 1..8 -> cycle weeks 2-8
+  assert.deepEqual(p.weeks.map(w => w.phase), ['base', 'precomp', 'precomp', 'precomp', 'precomp', 'precomp', 'precomp', 'precomp']);
+  const lifts = allSessions(p.weeks[1]).filter(s => s.kind === 'strength');
+  assert.equal(lifts.length, 1);
+  assert.deepEqual(lifts[0].lifts.map(l => l.lift), ['squat', 'rdl', 'bench', 'pullup']);
+  assert.ok(p.weeks[1].notes.some(n => n.rules.includes('K1') && /LT/.test(n.message)));
+  // with an LT, Z3 starts in precompetition even with ADS (E7) and leg ME is dropped (M7)
+  const q = buildPlan(withInput(j => { j.startDate = '2026-12-14'; j.athlete.ltBpm = 150; j.race = { mode: 'full', date: '2027-02-27' }; }));
+  assert.ok(allSessions(q.weeks[1]).some(s => s.kind === 'z3'));
+  assert.ok(!allSessions(q.weeks[1]).some(s => s.kind === 'me'));
+  // no race: unchanged default
+  const n = buildPlan(withInput(j => { j.startDate = '2026-12-14'; j.race = { mode: 'none', date: '2027-02-27' }; }));
+  assert.deepEqual(n.weeks.map(w => w.type), ['build', 'build', 'build', 'recovery', 'build', 'build', 'build', 'recovery']);
+});
+
+test('J17: in season, lower-body lifts once a week at 2 sets, upper body twice', () => {
+  const p = buildPlan(withInput(j => { j.availability.inSeason = true; }));
+  const w = p.weeks[0];
+  const ss = allSessions(w).filter(s => s.kind === 'strength');
+  assert.equal(ss.length, 2);
+  const lower = ss.flatMap(s => s.lifts.filter(l => l.lower));
+  assert.deepEqual(lower.map(l => l.lift).sort(), ['rdl', 'squat']);
+  assert.ok(lower.every(l => l.sets === 2));
+  assert.equal(ss.filter(s => s.heavyLower).length, 1);
+  assert.equal(ss.flatMap(s => s.lifts).filter(l => l.lift === 'bench').length, 2);
+});
+
+test('J19: your own outdoor ME steps; J21: steeper easy and long sessions, recovery flatter', () => {
+  const p = buildPlan(withInput(j => { j.athlete.outdoorMeSteps = [[2, 8], [2, 8], [2, 10]]; }));
+  const me = p.weeks.map(w => allSessions(w).find(s => s.kind === 'me')).filter(Boolean);
+  assert.deepEqual(me.map(s => s.outdoor.workMin), [16, 16, 20, 20, 20, 20]);   // last step repeats
+  const ss = allSessions(buildPlan(john()).weeks[0]);
+  const easy = ss.find(s => s.kind === 'easy' && /^Z/.test(s.zone));
+  assert.ok(easy.terrain && /12-15%/.test(easy.terrain.text) && easy.terrain.rules.includes('E28'));
+  const rec = ss.find(s => s.kind === 'easy' && /^Recovery/.test(s.zone));
+  assert.ok(rec.terrain.rules.includes('E30'));
+  assert.ok(ss.find(s => s.kind === 'long').terrain);
 });
